@@ -2,11 +2,16 @@
 #include "SkritaWorkspace.h"
 #include "brushes/SkritaBrushPalette.h"
 #include "brushpuck/BrushPuck.h"
+#include "brushproperties/BrushProperties.h"
 #include "lagoon/Lagoon.h"
 #include "layers/SkritaLayers.h"
 #include "colourpuck/SkritaColourPuck.h"
 
 #include <QApplication>
+#include <QVBoxLayout>
+#include <QHBoxLayout>
+#include <QPalette>
+#include <QPushButton>
 #include <QScopedPointer>
 #include <QSet>
 #include <KConfigGroup>
@@ -62,7 +67,7 @@ void setToolbarIcon(QToolButton *button, QAction *action, const QString &name)
     const QIcon icon = toolbarIcon(name);
     button->setIcon(icon);
     // Native action state changes must retain its local presentation without
-    // changing the shared action's icon in menus or the Advanced workspace.
+    // changing the shared action's icon in menus or other native command consumers.
     QObject::connect(action, &QAction::changed, button, [button, icon] { button->setIcon(icon); });
 }
 
@@ -80,11 +85,12 @@ SkritaWorkspace::SkritaWorkspace(QObject *parent, const QVariantList &)
     if (qEnvironmentVariable("SKRITA_WORKSPACE") != QStringLiteral("1") || !viewManager()) return;
     m_window = viewManager()->mainWindow();
     if (!m_window) return;
-    // View plugins are constructed inside KisMainWindow's constructor, before
-    // XMLGUI and workspace restoration. A queued callback can run in one of
-    // Krita's nested startup event loops, so it is not a readiness barrier.
+    // First Show follows construction/XMLGUI even for a window with no views.
+    // A queued callback is not a readiness barrier: native startup nests loops.
+    m_window->installEventFilter(this);
     connect(m_window, &KisMainWindow::guiLoadingFinished, this, [this] {
         initialize();
+        updateDocument();
         queueWorkspaceRefresh();
     });
 }
@@ -92,8 +98,8 @@ SkritaWorkspace::SkritaWorkspace(QObject *parent, const QVariantList &)
 SkritaWorkspace::~SkritaWorkspace()
 {
     Q_EMIT cancelInteractions();
-    // Close-event recovery runs before Krita serializes state. Never call into
-    // a partially destroyed KisMainWindow/KisViewManager here.
+    // Only retained config data is touched during teardown, never the window.
+    preserveNativeSettings();
 }
 
 void SkritaWorkspace::initialize()
@@ -115,20 +121,13 @@ void SkritaWorkspace::initialize()
         m_window->addAction(action);
         return action;
     };
-    m_toggle = makeAction("skrita_toggle_workspace", i18n("Skrita workspace"));
-    m_toggle->setCheckable(true);
-    m_restore = makeAction("skrita_restore_normal_workspace", i18n("Restore normal workspace"));
     m_reset = makeAction("skrita_reset_layout", i18n("Reset Skrita layout"));
-    connect(m_toggle, &QAction::triggered, this, &SkritaWorkspace::toggleWorkspace);
-    connect(m_restore, &QAction::triggered, this, &SkritaWorkspace::restoreNormalWorkspace);
     connect(m_reset, &QAction::triggered, this, &SkritaWorkspace::resetLayout);
 
     // Add to the existing View menu; no replacement XMLGUI or core edits.
     for (QAction *entry : m_window->menuBar()->actions()) {
         if (entry->menu() && entry->menu()->objectName() == QStringLiteral("view")) {
             entry->menu()->addSeparator();
-            entry->menu()->addAction(m_toggle);
-            entry->menu()->addAction(m_restore);
             entry->menu()->addAction(m_reset);
         }
     }
@@ -160,9 +159,7 @@ void SkritaWorkspace::initialize()
     }
     menu->addSeparator();
     m_reset->setIcon(koIcon("view-refresh"));
-    m_restore->setIcon(koIcon("configure"));
     menu->addAction(m_reset);
-    menu->addAction(m_restore);
     file->setMenu(menu);
     m_toolbar->addWidget(file);
     // Native export opens Krita's format chooser (including PNG) and keeps
@@ -170,8 +167,8 @@ void SkritaWorkspace::initialize()
     addNativeAction("file_export_file");
     for (const char *id : {"edit_undo", "edit_redo", "KritaShape/KisToolBrush", "erase_action", "mirror_canvas"}) addNativeAction(id);
     m_toolbar->addSeparator();
-    // Keep a compact insertion point for component toggles. Layout reset and
-    // Advanced workspace remain reachable in the File menu.
+    // Keep a compact insertion point for component toggles.
+    // Layout reset remains reachable in the File menu.
     m_toolbar->addSeparator()->setObjectName(QStringLiteral("skrita_component_anchor"));
     m_title = new QLabel(m_toolbar);
     m_title->setMaximumWidth(160);
@@ -182,35 +179,86 @@ void SkritaWorkspace::initialize()
         button->setFocusPolicy(Qt::TabFocus); // Keyboard reachable, mouse keeps canvas focus.
     }
     m_toolbar->hide();
-    m_window->installEventFilter(this);
-    overlayParent()->installEventFilter(this);
-    if (auto stack = qobject_cast<QStackedWidget *>(overlayParent())) {
-        connect(stack, &QStackedWidget::currentChanged, this, [this] { queueWorkspaceRefresh(); });
+    // Opaque empty surface covers the native welcome page without changing
+    // its stack indices or native document lifecycle.
+    m_emptyShell = new QWidget(overlayParent());
+    m_emptyShell->setObjectName(QStringLiteral("skrita_empty_shell"));
+    m_emptyShell->setAutoFillBackground(true);
+    m_emptyShell->setStyleSheet(QStringLiteral(
+        "QWidget#skrita_empty_shell { background: #f1f1f1; color: #505050; }"
+        "QWidget#skrita_empty_shell QLabel { color: #505050; background: transparent; }"
+        "QWidget#skrita_empty_shell QPushButton { background: #ffffff; color: #505050; border: 1px solid #bcbcbc; border-radius: 4px; padding: 12px 24px; }"
+        "QWidget#skrita_empty_shell QPushButton:hover { background: #e3edf7; }"));
+    auto layout = new QVBoxLayout(m_emptyShell);
+    layout->addStretch();
+    auto heading = new QLabel(i18n("Skrita"), m_emptyShell);
+    heading->setAlignment(Qt::AlignCenter);
+    auto font = heading->font();
+    font.setPointSize(28);
+    heading->setFont(font);
+    layout->addWidget(heading);
+    auto subtitle = new QLabel(i18n("Create or open a drawing"), m_emptyShell);
+    subtitle->setAlignment(Qt::AlignCenter);
+    layout->addWidget(subtitle);
+    auto commands = new QHBoxLayout;
+    commands->addStretch();
+    for (const char *id : {"file_new", "file_open"}) {
+        if (auto action = nativeAction(id)) {
+            const QString label = QString::fromLatin1(id) == QStringLiteral("file_new")
+                ? i18n("New") : i18n("Open");
+            auto button = new QPushButton(label, m_emptyShell);
+            button->setEnabled(action->isEnabled());
+            button->setToolTip(action->toolTip());
+            connect(button, &QPushButton::clicked, action, &QAction::trigger);
+            button->setAccessibleName(label);
+            auto palette = button->palette();
+            for (auto group : {QPalette::Active, QPalette::Inactive, QPalette::Disabled}) {
+                palette.setColor(group, QPalette::ButtonText, QColor(QStringLiteral("#505050")));
+                palette.setColor(group, QPalette::WindowText, QColor(QStringLiteral("#505050")));
+            }
+            button->setPalette(palette);
+            // Local selector/palette also survive the default dark theme.
+            button->setStyleSheet(QStringLiteral("QPushButton { color: #505050; background: #ffffff; border: 1px solid #bcbcbc; border-radius: 4px; padding: 12px 24px; } QPushButton:hover { background: #e3edf7; }"));
+            connect(action, &QAction::changed, button, [button, action] { button->setEnabled(action->isEnabled()); });
+            button->setObjectName(QStringLiteral("skrita_empty_") + QString::fromLatin1(id));
+            button->setMinimumSize(132, 48);
+            button->setIcon(toolbarIcon(QString::fromLatin1(id) == QStringLiteral("file_new")
+                ? QStringLiteral("document-new") : QStringLiteral("document-open")));
+            commands->addWidget(button);
+        }
     }
+    commands->addStretch();
+    layout->addLayout(commands);
+    layout->addStretch();
+    if (auto stack = qobject_cast<QStackedWidget *>(overlayParent())) {
+        connect(stack, &QStackedWidget::currentChanged, this, [this] {
+            refreshWorkspace();
+            queueWorkspaceRefresh();
+        });
+    }
+    // The application filter now covers the window and central widget too.
+    m_window->removeEventFilter(this);
     qApp->installEventFilter(this);
     connect(m_window, &KisMainWindow::activeViewChanged, this, [this] {
         updateDocument();
         queueWorkspaceRefresh();
     });
     connect(viewManager(), &KisViewManager::viewChanged, this, [this] {
-        // The main window's activeView can still name the outgoing view here.
-        // Restore before the last document closes and Krita serializes its
-        // document layout into the welcome-page recovery state.
-        if (!viewManager()->document()) restoreNormalWorkspace();
         updateDocument();
+        refreshWorkspace();
+        queueWorkspaceRefresh();
     });
+    // A final notification after native view handlers also covers resource/model
+    // readiness in components constructed before the first document opens.
+    connect(viewManager(), &KisViewManager::viewChanged, this,
+            &SkritaWorkspace::updateDocument, Qt::QueuedConnection);
     connect(m_window, &KisMainWindow::keyBindingsChanged, this, &SkritaWorkspace::checkShortcut);
     connect(KisInputProfileManager::instance(), &KisInputProfileManager::currentProfileChanged,
             this, &SkritaWorkspace::checkShortcut);
     checkShortcut();
     updateDocument();
-    // Recover a saved normal layout first if a previous process exited in Skrita.
-    QScopedPointer<QSettings> cfg(settings(nullptr));
-    if (cfg->value(m_normalKey + "/active", false).toBool()) {
-        loadNormal();
-        makeNormalReachable();
-    }
     enterWorkspace();
+    registerSkritaBrushProperties(this, viewManager());
     SkritaLagoonHooks hooks;
     if (auto *palette = createSkritaBrushPalette(this, viewManager())) {
         QPointer<QAction> action = palette->findChild<QAction *>(QStringLiteral("skrita_toggle_favourites"));
@@ -240,6 +288,7 @@ void SkritaWorkspace::initialize()
         }
     }
     registerSkritaLagoon(this, viewManager(), hooks);
+    updateDocument();
 }
 
 QAction *SkritaWorkspace::nativeAction(const char *id) const
@@ -268,11 +317,11 @@ void SkritaWorkspace::addNativeAction(const char *id)
 
 void SkritaWorkspace::checkShortcut()
 {
-    if (!m_toggle || m_settingShortcut) return;
+    if (!m_reset || m_settingShortcut) return;
     m_settingShortcut = true;
     const QKeySequence proposed(Qt::CTRL | Qt::SHIFT | Qt::Key_F12);
     const KConfigGroup shortcuts(KSharedConfig::openConfig(QStringLiteral("kritashortcutsrc")), QStringLiteral("Shortcuts"));
-    const QString configured = shortcuts.readEntry("skrita_toggle_workspace", proposed.toString());
+    const QString configured = shortcuts.readEntry("skrita_reset_layout", proposed.toString());
     const auto requested = configured == QStringLiteral("none") ? QList<QKeySequence>() : QKeySequence::listFromString(configured);
     QList<QKeySequence> available;
     bool anyConflict = false;
@@ -280,7 +329,7 @@ void SkritaWorkspace::checkShortcut()
         if (wanted.isEmpty()) continue;
         bool conflict = false;
         for (auto action : m_window->findChildren<QAction *>()) {
-            if (action == m_toggle) continue;
+            if (action == m_reset) continue;
             for (const auto &key : action->shortcuts()) {
                 if (!key.isEmpty() && (key.matches(wanted) != QKeySequence::NoMatch || wanted.matches(key) != QKeySequence::NoMatch)) conflict = true;
             }
@@ -296,9 +345,10 @@ void SkritaWorkspace::checkShortcut()
         if (!conflict) available.append(wanted);
         anyConflict |= conflict;
     }
-    m_toggle->setShortcuts(available);
-    m_toggle->setToolTip(anyConflict ? i18n("Recovery shortcut conflicts with an existing binding. Use Restore normal workspace in the File or View menu.") : i18n("Switch between Skrita and your normal workspace"));
-    if (anyConflict) qWarning() << "Skrita: recovery shortcut conflict; menu recovery remains available";
+    m_reset->setShortcuts(available);
+    m_reset->setToolTip(anyConflict
+        ? i18n("Reset shortcut conflicts with another binding. Use Reset Skrita layout in the File menu.")
+        : i18n("Restore Skrita control positions without changing the document"));
     m_settingShortcut = false;
 }
 
@@ -343,7 +393,10 @@ bool SkritaWorkspace::saveNormal()
 {
     QScopedPointer<QSettings> cfg(settings(nullptr));
     cfg->beginGroup(m_normalKey);
-    cfg->setValue("state", m_window->saveState());
+    m_normalState = m_window->saveState();
+    m_normalMenu = !m_window->menuBar()->isHidden();
+    m_normalStatus = !m_window->statusBar()->isHidden();
+    cfg->setValue("state", m_normalState);
     cfg->setValue("menu", !m_window->menuBar()->isHidden());
     cfg->setValue("status", !m_window->statusBar()->isHidden());
     cfg->setValue("workspace", KisConfig(true).readEntry<QString>("CurrentWorkspace", "Default"));
@@ -356,59 +409,75 @@ bool SkritaWorkspace::loadNormal()
 {
     QScopedPointer<QSettings> cfg(settings(nullptr));
     cfg->beginGroup(m_normalKey);
-    const QByteArray state = cfg->value("state").toByteArray();
-    const bool snapshotValid = !state.isEmpty() && m_window->restoreWorkspaceState(state);
-    bool ok = snapshotValid;
+    QByteArray state = cfg->value("state").toByteArray();
+    if (state.isEmpty()) {
+        state = QByteArray::fromBase64(m_nativeConfigGroup.readEntry("State", QByteArray()));
+    }
+    bool ok = !state.isEmpty() && m_window->restoreWorkspaceState(state);
     if (!ok) {
         auto fallback = KisResourceServerProvider::instance()->workspaceServer()->resource("", "", "Default");
-        // Recovery needs only layout data. The full native workspace loader
-        // also broadcasts workspace resource preferences to the active view.
+        // Layout data only: do not broadcast native workspace paint preferences.
         if (fallback) ok = m_window->restoreWorkspaceState(fallback->dockerState());
     }
     m_window->menuBar()->setVisible(cfg->value("menu", true).toBool());
     m_window->statusBar()->setVisible(cfg->value("status", true).toBool());
-    if (!snapshotValid) makeNormalReachable();
-    cfg->setValue("active", false);
-    cfg->sync();
     return ok;
 }
 
-void SkritaWorkspace::makeNormalReachable()
+void SkritaWorkspace::preserveNativeSettings()
 {
-    m_window->menuBar()->show();
-    // If a missing/corrupt snapshot hides all toolbars, expose native ones.
-    bool visible = false;
-    for (auto bar : m_window->findChildren<QToolBar *>()) if (bar != m_toolbar && !bar->isHidden()) visible = true;
-    if (!visible) for (auto bar : m_window->findChildren<QToolBar *>()) if (bar != m_toolbar) bar->show();
+    if (m_normalState.isEmpty() || !m_nativeConfigGroup.isValid()) return;
+    // Native welcome/close handlers can explicitly save even with autosave off.
+    // Preserve their geometry, but never publish Skrita chrome as native state.
+    m_nativeConfigGroup.writeEntry("State", m_normalState.toBase64());
+    m_nativeConfigGroup.writeEntry("MenuBar", m_normalMenu ? "Enabled" : "Disabled");
+    m_nativeConfigGroup.writeEntry("StatusBar", m_normalStatus ? "Enabled" : "Disabled");
+    m_nativeConfigGroup.sync();
 }
 
 void SkritaWorkspace::enterWorkspace()
 {
-    if (m_active || !m_window || !m_initialized || !activeDocument()) return;
-    if (QApplication::activeModalWidget()) return;
+    if (m_active || !m_window || !m_initialized) return;
     QScopedValueRollback<bool> changing(m_changingWorkspace, true);
+    // Native recovery is hidden bookkeeping only, before this shell's first
+    // paint. Corrupt/unwritable settings must never prevent Skrita entry.
+    const bool updates = m_window->updatesEnabled();
+    m_window->setUpdatesEnabled(false);
     Q_EMIT cancelInteractions();
     exitCanvasOnly();
-    if (!saveNormal()) {
-        qWarning() << "Skrita: cannot persist recovery snapshot; leaving normal workspace visible";
-        m_toggle->setChecked(false);
-        return;
-    }
-    m_normalAutoSave = m_window->autoSaveSettings();
-    if (m_normalAutoSave) {
-        m_normalAutoSaveGroup = m_window->autoSaveConfigGroup();
-        // Flush the normal state before hiding chrome. Other windows use this
-        // native group during construction, including while Skrita is active.
-        m_window->saveMainWindowSettings(m_normalAutoSaveGroup);
-    }
+    m_nativeConfigGroup = m_window->windowStateConfig();
+    loadNormal();
+    if (!saveNormal()) qWarning() << "Skrita: cannot persist native layout snapshot; keeping Skrita active";
     m_window->resetAutoSaveSettings();
     m_active = true;
-    m_toggle->setChecked(true);
-    m_restore->setEnabled(true);
     m_reset->setEnabled(true);
     refreshWorkspace();
     showOverlays();
+    m_window->setUpdatesEnabled(updates);
     Q_EMIT workspaceActiveChanged(true);
+}
+
+void SkritaWorkspace::updateEmptyShell()
+{
+    if (!m_emptyShell || !overlayParent()) return;
+    // The active view may still point at the outgoing view during destruction.
+    const auto stack = qobject_cast<QStackedWidget *>(overlayParent());
+    const bool empty = !activeDocument() || (stack && stack->currentIndex() == 0);
+    m_emptyShell->setGeometry(overlayParent()->rect());
+    m_emptyShell->setVisible(m_active && empty);
+    const bool enteringDocument = !empty && !m_showingDocument;
+    for (auto it = m_overlays.begin(); it != m_overlays.end(); ++it) {
+        if (!it->widget) continue;
+        if (empty) {
+            if (m_showingDocument) it->visible = !it->widget->isHidden();
+            it->widget->hide();
+        }
+    }
+    m_showingDocument = !empty;
+    // Resolve responsive defaults at document entry, not at the undersized
+    // welcome/startup geometry. Explicit saved preferences still win.
+    if (enteringDocument) showOverlays();
+    if (m_active && empty) m_emptyShell->raise();
 }
 
 void SkritaWorkspace::queueWorkspaceRefresh()
@@ -435,6 +504,11 @@ void SkritaWorkspace::refreshWorkspace()
     m_window->menuBar()->hide();
     m_window->statusBar()->hide();
     m_toolbar->show();
+    // Resolve native dock removal before component defaults/clamping use the
+    // central rectangle, including windows created from another window.
+    m_window->layout()->activate();
+    updateEmptyShell();
+    preserveNativeSettings();
     // Do not reload saved placement or recapture normal state on view changes.
     // QStackedWidget raises its current page; child overlays must be above it.
     raiseOverlays();
@@ -449,38 +523,6 @@ void SkritaWorkspace::raiseOverlays()
         const auto widget = m_overlays.value(id).widget;
         if (widget && !widget->isHidden()) widget->raise();
     }
-}
-
-void SkritaWorkspace::toggleWorkspace()
-{
-    if (m_active) restoreNormalWorkspace(); else enterWorkspace();
-}
-
-void SkritaWorkspace::restoreNormalWorkspace()
-{
-    if (!m_active || !m_window) return;
-    if (QApplication::activeModalWidget()) { m_pendingRecovery = true; return; }
-    m_pendingRecovery = false;
-    QScopedValueRollback<bool> changing(m_changingWorkspace, true);
-    Q_EMIT cancelInteractions();
-    for (auto it = m_overlays.begin(); it != m_overlays.end(); ++it) {
-        saveOverlay(it.key());
-        if (it->widget) it->widget->hide();
-    }
-    exitCanvasOnly();
-    m_active = false;
-    if (m_normalAutoSave) {
-        // This API also applies the shared native group. Do that before the
-        // per-window snapshot so windows with different layouts stay distinct.
-        m_window->setAutoSaveSettings(m_normalAutoSaveGroup, false);
-    }
-    const bool restored = loadNormal();
-    m_toolbar->hide();
-    if (!restored) makeNormalReachable();
-    m_toggle->setChecked(false);
-    m_restore->setEnabled(false);
-    m_reset->setEnabled(false);
-    Q_EMIT workspaceActiveChanged(false);
 }
 
 bool SkritaWorkspace::registerOverlay(const QString &id, QWidget *widget, const QRect &defaults, QAction *toggle)
@@ -503,7 +545,7 @@ bool SkritaWorkspace::registerOverlay(const QString &id, QWidget *widget, const 
         }
         connect(toggle, &QAction::triggered, this, [this, id](bool) {
             auto &overlay = m_overlays[id];
-            if (!m_active || !overlay.widget) return;
+            if (!m_active || !activeDocument() || !overlay.widget) return;
             overlay.visible = overlay.widget->isHidden();
             overlay.widget->setVisible(overlay.visible);
             overlay.widget->raise();
@@ -518,14 +560,19 @@ bool SkritaWorkspace::registerOverlay(const QString &id, QWidget *widget, const 
 void SkritaWorkspace::saveOverlay(const QString &id)
 {
     auto it = m_overlays.find(id);
-    if (!m_active || it == m_overlays.end() || !it->widget) return;
+    if (!m_active || !m_showingDocument || it == m_overlays.end() || !it->widget) return;
+    if (m_showingDocument) it->visible = !it->widget->isHidden();
     QScopedPointer<QSettings> cfg(settings(nullptr));
     cfg->setValue("overlays/" + id + "/geometry", it->widget->geometry());
-    cfg->setValue("overlays/" + id + "/visible", !it->widget->isHidden());
+    cfg->setValue("overlays/" + id + "/visible", it->visible);
 }
 
 void SkritaWorkspace::showOverlays()
 {
+    if (!m_showingDocument) {
+        for (const auto &overlay : m_overlays) if (overlay.widget) overlay.widget->hide();
+        return;
+    }
     QScopedPointer<QSettings> cfg(settings(nullptr));
     for (auto it = m_overlays.begin(); it != m_overlays.end(); ++it) {
         if (!it->widget) continue;
@@ -537,12 +584,14 @@ void SkritaWorkspace::showOverlays()
             initial.setWidth(width < 1100 ? 200 : 232);
             initial.moveLeft(qMax(0, width - initial.width() - 16));
         }
-        it->widget->setGeometry(cfg->value("overlays/" + it.key() + "/geometry", initial).toRect());
+        const QRect saved = cfg->value("overlays/" + it.key() + "/geometry", initial).toRect();
+        it->widget->setGeometry(saved.isValid() ? saved : initial);
         const bool visible = (!layers || width >= 1100) && (!favourites || width >= 900);
         it->visible = cfg->value("overlays/" + it.key() + "/visible", visible).toBool();
         it->widget->setVisible(m_active && it->visible);
         it->widget->raise();
     }
+    updateEmptyShell();
     raiseOverlays();
     clampOverlays();
 }
@@ -575,6 +624,10 @@ void SkritaWorkspace::resetLayout()
 
 bool SkritaWorkspace::eventFilter(QObject *watched, QEvent *event)
 {
+    if (watched == m_window && event->type() == QEvent::Show) {
+        initialize();
+        refreshWorkspace();
+    }
     if (m_active && (event->type() == QEvent::ApplicationDeactivate ||
                     (watched == m_window && event->type() == QEvent::WindowDeactivate))) Q_EMIT cancelInteractions();
     if (m_active && !m_changingWorkspace) {
@@ -585,32 +638,40 @@ bool SkritaWorkspace::eventFilter(QObject *watched, QEvent *event)
                qobject_cast<QMenuBar *>(widget) || qobject_cast<QStatusBar *>(widget))) ||
              (event->type() == QEvent::ZOrderChange && widget->parentWidget() == overlayParent() &&
               !widget->objectName().startsWith(QStringLiteral("skrita_overlay_"))))) {
+            // Hide native chrome in its Show delivery, before it can paint.
+            if (event->type() == QEvent::Show && widget != m_toolbar) {
+                QScopedValueRollback<bool> changing(m_changingWorkspace, true);
+                widget->hide();
+            }
+            raiseOverlays();
+            if (m_emptyShell && !m_emptyShell->isHidden()) m_emptyShell->raise();
             queueWorkspaceRefresh();
         }
     }
+    if (m_active && watched == m_toolbar && event->type() == QEvent::Hide) queueWorkspaceRefresh();
     if (m_active && watched == overlayParent() && event->type() == QEvent::Resize) {
         Q_EMIT cancelInteractions();
-        clampOverlays();
+        if (m_emptyShell) m_emptyShell->setGeometry(overlayParent()->rect());
+        // A native restore can briefly shrink the central widget before its
+        // dockers are suppressed. Clamp only after that handler completes.
+        queueWorkspaceRefresh();
     }
     if (m_active && watched == m_window && event->type() == QEvent::ScreenChangeInternal) {
         Q_EMIT cancelInteractions();
         QTimer::singleShot(0, this, &SkritaWorkspace::clampOverlays);
     }
-    if (m_pendingRecovery && !QApplication::activeModalWidget()) {
-        QTimer::singleShot(0, this, &SkritaWorkspace::restoreNormalWorkspace);
-    }
-    // A last document's Close event precedes the native welcome-page layout
-    // save; viewChanged can arrive only when the view is destroyed, too late.
     if (m_active && event->type() == QEvent::Close) {
         auto widget = qobject_cast<QWidget *>(watched);
-        if (widget && m_window && m_window->isAncestorOf(widget) &&
-            (qobject_cast<QMdiSubWindow *>(widget) || qobject_cast<KisView *>(widget)) &&
-            m_window->viewCount() <= 1) {
-            restoreNormalWorkspace();
+        if (widget && (widget == m_window ||
+            (m_window && m_window->isAncestorOf(widget) &&
+             (qobject_cast<QMdiSubWindow *>(widget) || qobject_cast<KisView *>(widget))))) {
+            Q_EMIT cancelInteractions();
+            for (const auto &id : m_overlayOrder) saveOverlay(id);
+            // Close may be cancelled or enter a nested native save dialog.
+            // Never leave Skrita; reconcile only after the close handler.
+            queueWorkspaceRefresh();
         }
     }
-    // Restore before KisMainWindow serializes its layout on close.
-    if (watched == m_window && event->type() == QEvent::Close) restoreNormalWorkspace();
     return KisActionPlugin::eventFilter(watched, event);
 }
 

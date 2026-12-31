@@ -8,9 +8,9 @@ Issue: https://linear.app/aditya-1301/issue/ADI-22/specify-the-first-sprint-sket
 
 ## Layout and initial state
 
-At 1440 × 900: compact toolbar at top, height 48; favourites floating at x16/y72, width 64; layers floating at right margin 16/y72, width 232; two 64-diameter pucks at x104/y104 and x180/y104; lagoon launcher in the bottom-left 56 × 56 area, inset 8. Keep the centre a neutral canvas surround and white document. Toolbar order: File menu, Undo, Redo, Brush, Eraser, Mirror View, separator, Favourites, Layers, Reset layout, Advanced workspace. Show document name/dirty indicator without squeezing controls. Use original monochrome icons, subdued grey surfaces and a single accent for selected tools. Titles and tooltips identify every control; selection never relies on colour alone.
+At 1440 × 900: compact toolbar at top, height 48; favourites floating at x16/y72, width 64; layers floating at right margin 16/y72, width 232; two 64-diameter pucks at x104/y104 and x180/y104; lagoon launcher in the bottom-left 56 × 56 area, inset 8. Keep the centre a neutral canvas surround and white document. Toolbar order: File menu, Undo, Redo, Brush, Eraser, Mirror View, separator, Favourites, Layers, Reset layout. Show document name/dirty indicator without squeezing controls. Use original monochrome icons, subdued grey surfaces and a single accent for selected tools. Titles and tooltips identify every control; selection never relies on colour alone.
 
-First entry shows favourites, layers, both pucks and collapsed lagoon. Default tool is freehand brush; eraser off, opacity 100%, foreground near-black. Do not change an existing document's tool parameters on later workspace switches. Ordinary Krita capabilities stay available through Advanced workspace.
+First entry shows favourites, layers, both pucks and collapsed lagoon. Default tool is freehand brush; eraser off, opacity 100%, foreground near-black. Do not change an existing document's tool parameters on later workspace switches. Additional capabilities open as local optional panels within Skrita.
 
 Favourites: one column of eight 48 × 48 labelled/tooltip brush tiles, 8 DIP padding; active tile has border and check mark. Click/release selects once; drag on tiles does not paint or reorder in sprint 1. Overflow scrolls. Layers: reuse native layer model, visibility, lock, rename, selection and add/delete operations; 44-high rows; header drag and close button, bottom add/delete controls. Delete uses Krita's existing action and undo semantics. A layer click never starts a stroke. Hidden palettes reopen from toolbar or lagoon at their saved, clamped position. Header drag moves a palette; close only hides it. Reset layout restores prescribed geometry and visibility, preserving document and painting settings. No separate monitor windows.
 
@@ -44,7 +44,7 @@ Preserve Krita Default canvas navigation: Space+primary drag pan; middle-button 
 
 ## Recovery and shortcuts
 
-Add `skrita_toggle_workspace` on Ctrl+Shift+F12: switch Skrita ↔ the captured normal Krita workspace. Add `skrita_reset_layout` with no default keyboard shortcut, reachable through toolbar/menu. Both are proposed new IDs, not existing upstream actions. Before first entry, persist normal dock visibility/geometry, toolbars/menu/status visibility and workspace identity separately from Skrita state. Recovery cancels UI previews/capture, exits Canvas Only if necessary, restores that snapshot, and leaves documents, selection, undo stack, current brush and colour intact. If the snapshot is absent/corrupt, load the shipped normal Krita workspace and make menu/toolbars reachable. Never overwrite the normal snapshot with Skrita's minimal layout. On startup after interrupted UI interaction restore saved geometry only, with no active captures/popovers. Include View > Skrita workspace and View > Restore normal workspace for discoverability.
+Use `skrita_reset_layout` on Ctrl+Shift+F12 and in the compact File menu. Reset restores the positions and visibility of Skrita controls while preserving the document, selection, undo history, brush and colour. It cancels active UI previews and pointer capture. No user-facing action or shortcut switches to the full stock Krita workspace. Internal native layout snapshots may still be used for safe window teardown and configuration isolation. They are implementation bookkeeping. Fresh launch and the empty-document state must provide Skrita New/Open access. The remaining continuity checks are tracked in ADI-26. On restart restore geometry without active captures or popovers.
 
 | Command | Existing action ID | Retained shortcut |
 | --- | --- | --- |
@@ -67,7 +67,7 @@ Conflict check across repository `.action` and `.rc` files found no Ctrl+Shift+F
 
 Use Qt logical coordinates and font metrics; devicePixelRatio is for raster allocation only. Ship vector icons; do not multiply widget geometry by DPR twice. At 100%, 150% and 200% scale maintain 44 DIP actionable targets, at least 12 DIP body text, 8 DIP spacing and visible contrast. Canvas transforms never affect overlay dimensions.
 
-At 1024 × 768 logical size, toolbar stays 48 high, favourites becomes a 56-wide scroll strip, layers 200 wide. At widths below 1100 auto-hide layers initially behind its toolbar toggle; below 900 auto-hide favourites too. Explicit user opening still works as an overlay. Keep pucks inside the free content region, away from launcher/fan; allow repositioning. Below 700 logical height, reduce palette height and scroll contents; never shrink targets. Toolbar overflow keeps File, Undo, Brush and Advanced workspace visible, moves secondary commands into a labelled More menu. Test minimum supported 800 × 600 logical window. Clamp fan labels inward and shrink unused spacing, not hit targets; if quarter fan cannot fit with 44 DIP targets, use a six-row 44-high child menu anchored above launcher with identical commands and release hit-testing. No command may become unreachable when moving between differently scaled displays.
+At 1024 × 768 logical size, toolbar stays 48 high, favourites becomes a 56-wide scroll strip, layers 200 wide. At widths below 1100 auto-hide layers initially behind its toolbar toggle; below 900 auto-hide favourites too. Explicit user opening still works as an overlay. Keep pucks inside the free content region, away from launcher/fan; allow repositioning. Below 700 logical height, reduce palette height and scroll contents; never shrink targets. Toolbar overflow keeps File, Undo, Brush and Reset Layout visible, moves secondary commands into a labelled More menu. Test minimum supported 800 × 600 logical window. Clamp fan labels inward and shrink unused spacing, not hit targets; if quarter fan cannot fit with 44 DIP targets, use a six-row 44-high child menu anchored above launcher with identical commands and release hit-testing. No command may become unreachable when moving between differently scaled displays.
 
 ## Starter favourites and resource boundary
 
@@ -82,8 +82,34 @@ Select installed Krita resources by stable resource identity/checksum with displ
 - Pan, zoom, rotate and reset using only the pen. Run each lagoon sector, neutral release, outside release, pinned click, Escape and disabled Undo. Each valid release fires once; cancellations fire zero times. Verify left-edge/window-edge releases.
 - Drag both pucks, cancel and verify exact restored values/positions; test colour Apply/Cancel and outside dismissal. Confirm size units are document pixels independent of zoom.
 - Cross canvas strokes over overlays; drag overlays out over canvas; alternate pen/mouse, test synthesized mouse events, palm contact, Alt+Tab, capture loss, document close and display change. No orphan grab, stuck stroke or leaked dab is acceptable.
-- Test keyboard-only navigation and recovery from canvas, numeric edit, hidden palettes and Canvas Only. Normal workspace returns with original geometry; document pixels/undo history are untouched.
+- Test keyboard-only navigation and recovery from canvas, numeric edit, hidden palettes and Canvas Only. Default Skrita controls return with usable geometry; document pixels/undo history are untouched.
 - At 100/150/200% scale and mixed-DPI transitions, 800 × 600 minimum, verify readable labels, reachable recovery, non-overlapping controls and scroll/overflow behaviour. Record Linux desktop and X11/Wayland backend.
 - Have the user sketch for 10 minutes and rate canvas calmness, pen reach, lagoon predictability and brush feel. Record specific misses before sign-off; a schematic alone does not establish visual fidelity.
 
 Open review items: no user-provided classic Windows SketchBook screenshot/version is available to this design task; exact historical spacing and styling remain unverified. Obtain the reference/version for comparison. Confirm starter resource inventory/licences against the actual shipping bundle, validate Ctrl+Shift+F12 on the user's desktop, and measure capture behaviour on the target tablet/backend. These are explicit review/implementation gates, not completed runtime tests.
+
+## Tablet feedback corrections for brush and layer access
+
+The starter brushes form a favourites strip. A clearly named Brush Library
+control opens the full installed preset collection with thumbnails, category/tag
+filtering and search. Selecting a preset uses it immediately. Add to favourites
+is a separate explicit action and must not be required to try a brush.
+
+Provide a visible Brush Properties control beside Library. Double-clicking a
+brush opens its properties. The properties panel stays inside Skrita and has
+Basic and Advanced views. Basic exposes size and opacity with labelled sliders,
+numeric values and live native-state feedback. Advanced exposes the selected
+engine's real editable settings through the native settings model or editor.
+Availability depends on the brush engine. Do not present unsupported controls
+as operational or imply proprietary SketchBook brush formulas are available.
+
+Layer More and Advanced controls must open local layer settings. Show layer
+opacity as a labelled slider with a percentage, and expose supported native
+blend/locking/group/merge operations without revealing all stock dockers.
+Opening these controls must preserve the simplified workspace and current
+document. Full workspace recovery remains a separately named application
+command and must not stand in for brush or layer settings.
+
+Reference interaction descriptions:
+https://help.sketchbook.com/docs/introduction-to-brush-properties
+https://www.sketchbook.com/blog/getting-started-on-mac-and-windows

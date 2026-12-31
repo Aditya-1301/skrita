@@ -55,6 +55,7 @@
 #include <QTextBrowser>
 #include <QApplication>
 #include <QBuffer>
+#include <QCryptographicHash>
 #include <QStandardPaths>
 #include <QDir>
 #include <QDomDocument>
@@ -138,6 +139,9 @@
 // Warning, keep it sync in koStore.cc
 
 #include <unistd.h>
+#ifdef Q_OS_UNIX
+#include <sys/stat.h>
+#endif
 
 #ifdef Q_OS_MACOS
 #include "KisMacosSecurityBookmarkManager.h"
@@ -148,6 +152,87 @@ using namespace std;
 namespace {
 constexpr int errorMessageTimeout = 5000;
 constexpr int successMessageTimeout = 1000;
+
+
+// This identity belongs only to the live document, never its saving clones.
+// Keep the descriptor open so an unlinked source inode cannot be reused.
+class UnnamedRecoveryFile
+{
+public:
+    void capture(const QString &path)
+    {
+        m_path = QDir::cleanPath(QFileInfo(path).absoluteFilePath());
+#ifdef Q_OS_UNIX
+        const QFileInfo info(path);
+        if (info.isSymLink() ||
+            info.canonicalPath() != QFileInfo(KisAutoSaveRecoveryDialog::autoSaveLocation()).canonicalFilePath() ||
+            !QRegularExpression(QStringLiteral("^\\.?krita-[0-9]+-.+-autosave\\.kra$")).match(info.fileName()).hasMatch()) {
+            return;
+        }
+        std::unique_ptr<QFile> file(new QFile(info.absoluteFilePath()));
+        struct stat identity;
+        if (!file->open(QIODevice::ReadOnly) ||
+            ::fstat(file->handle(), &identity) != 0 || !S_ISREG(identity.st_mode)) {
+            return;
+        }
+        QCryptographicHash hash(QCryptographicHash::Sha256);
+        if (!hash.addData(file.get())) return;
+        m_digest = hash.result();
+        m_identity = identity;
+        m_file = std::move(file);
+#endif
+    }
+
+    bool matchesPath(const QString &path) const
+    {
+        // Retain the exclusion after releasing the descriptor: a later Save
+        // must not let legacy generated-name cleanup consume a replacement.
+        return !m_path.isEmpty() && m_path == QDir::cleanPath(QFileInfo(path).absoluteFilePath());
+    }
+
+    void removeIfUnchanged(const QString &savedPath)
+    {
+#ifdef Q_OS_UNIX
+        if (!m_file) return;
+        const QString source = m_file->fileName();
+        struct stat current, destination;
+        const auto sameFile = [](const struct stat &a, const struct stat &b) {
+            return a.st_dev == b.st_dev && a.st_ino == b.st_ino;
+        };
+        // Saving onto the crash copy, including through an alias, must keep it.
+        const bool isDestination = QFileInfo(savedPath).absoluteFilePath() == source ||
+            (::stat(QFile::encodeName(savedPath).constData(), &destination) == 0 &&
+             sameFile(destination, m_identity));
+        QCryptographicHash hash(QCryptographicHash::Sha256);
+        if (!isDestination &&
+            ::lstat(QFile::encodeName(source).constData(), &current) == 0 &&
+            S_ISREG(current.st_mode) && sameFile(current, m_identity) &&
+            current.st_size == m_identity.st_size &&
+            current.st_mtime == m_identity.st_mtime && current.st_ctime == m_identity.st_ctime &&
+            m_file->seek(0) && hash.addData(m_file.get()) && hash.result() == m_digest) {
+            // Recheck the directory entry after reading the source.
+            struct stat finalIdentity;
+            if (::lstat(QFile::encodeName(source).constData(), &finalIdentity) == 0 &&
+                S_ISREG(finalIdentity.st_mode) && sameFile(finalIdentity, current) &&
+                finalIdentity.st_size == current.st_size &&
+                finalIdentity.st_mtime == current.st_mtime && finalIdentity.st_ctime == current.st_ctime) {
+                KisUsageLogger::log(QString("Removing recovered unnamed autosave file: %1").arg(source));
+                QFile::remove(source);
+            }
+        }
+        // A replacement is no longer ours. Never retry deletion on a later Save.
+        m_file.reset();
+#endif
+    }
+
+private:
+    QString m_path;
+#ifdef Q_OS_UNIX
+    std::unique_ptr<QFile> m_file;
+    struct stat m_identity {};
+    QByteArray m_digest;
+#endif
+};
 }
 
 
@@ -413,6 +498,7 @@ public:
     KisSignalAutoConnectionsStore referenceLayerConnections;
 
     bool isRecovered = false;
+    std::unique_ptr<UnnamedRecoveryFile> unnamedRecoveryFile;
 
     bool batchMode { false };
     bool decorationsSyncingDisabled = false;
@@ -1093,6 +1179,9 @@ void KisDocument::slotCompleteSavingDocument(const KritaUtils::ExportFileJob &jo
             d->updateDocumentMetadataOnSaving(job.filePath, job.mimeType);
 
             removeAutoSaveFiles(existingAutoSaveBaseName, wasRecovered);
+            if (d->unnamedRecoveryFile) {
+                d->unnamedRecoveryFile->removeIfUnchanged(job.filePath);
+            }
         }
 
         Q_EMIT completed();
@@ -1977,7 +2066,17 @@ bool KisDocument::openPath(const QString &_path, OpenFlags flags)
     if (!fileBatchMode()) {
         QString file = path;
         QString asf = generateAutoSaveFileName(file);
-        if (QFile::exists(asf)) {
+        // A repeated PID/object name can make the recovery source its own
+        // generated autosave. Never offer to discard that sole source.
+        bool sameFile = QFileInfo(file).canonicalFilePath() == QFileInfo(asf).canonicalFilePath();
+#ifdef Q_OS_UNIX
+        struct stat sourceIdentity, autosaveIdentity;
+        sameFile = sameFile ||
+            (::stat(QFile::encodeName(file).constData(), &sourceIdentity) == 0 &&
+             ::stat(QFile::encodeName(asf).constData(), &autosaveIdentity) == 0 &&
+             sourceIdentity.st_dev == autosaveIdentity.st_dev && sourceIdentity.st_ino == autosaveIdentity.st_ino);
+#endif
+        if (QFile::exists(asf) && !sameFile) {
             KisApplication *kisApp = static_cast<KisApplication*>(qApp);
             kisApp->hideSplashScreen();
             //qDebug() <<"asf=" << asf;
@@ -2002,7 +2101,18 @@ bool KisDocument::openPath(const QString &_path, OpenFlags flags)
         }
     }
 
+    std::unique_ptr<UnnamedRecoveryFile> recoveryFile;
+    // A generated-name collision can also enter the named-autosave prompt
+    // above. The private capture still recognizes only native unnamed sources.
+    if (flags & RecoveryFile) {
+        recoveryFile.reset(new UnnamedRecoveryFile);
+        recoveryFile->capture(path);
+    }
+
     bool ret = openPathInternal(path);
+    if (ret) {
+        d->unnamedRecoveryFile = std::move(recoveryFile);
+    }
 
     if (autosaveOpened || flags & RecoveryFile) {
         setReadWrite(true); // enable save button
@@ -2290,17 +2400,34 @@ QString KisDocument::warningMessage() const
 
 void KisDocument::removeAutoSaveFiles(const QString &autosaveBaseName, bool wasRecovered)
 {
+    const auto removeAutoSave = [this](const QString &path) {
+        // PIDs and document names can repeat after a container restart. Route
+        // collisions with the crash source exclusively through its identity guard.
+        if (d->unnamedRecoveryFile && d->unnamedRecoveryFile->matchesPath(path)) return;
+        // After a successful save, localFilePath() is the chosen destination.
+        // A user may deliberately save under an autosave-shaped name.
+        if (!isRecovered()) {
+            if (QFileInfo(path).canonicalFilePath() == QFileInfo(localFilePath()).canonicalFilePath()) return;
+#ifdef Q_OS_UNIX
+            struct stat candidate, destination;
+            if (::stat(QFile::encodeName(path).constData(), &candidate) == 0 &&
+                ::stat(QFile::encodeName(localFilePath()).constData(), &destination) == 0 &&
+                candidate.st_dev == destination.st_dev && candidate.st_ino == destination.st_ino) return;
+#endif
+        }
+        KisUsageLogger::log(QString("Removing autosave file: %1").arg(path));
+        QFile::remove(path);
+    };
+
     // Eliminate any auto-save file
     QString asf = generateAutoSaveFileName(autosaveBaseName);   // the one in the current dir
     if (QFile::exists(asf)) {
-        KisUsageLogger::log(QString("Removing autosave file: %1").arg(asf));
-        QFile::remove(asf);
+        removeAutoSave(asf);
     }
     asf = generateAutoSaveFileName(QString());   // and the one in $HOME
 
     if (QFile::exists(asf)) {
-        KisUsageLogger::log(QString("Removing autosave file: %1").arg(asf));
-        QFile::remove(asf);
+        removeAutoSave(asf);
     }
 
     QList<QRegularExpression> expressions;
@@ -2314,8 +2441,7 @@ void KisDocument::removeAutoSaveFiles(const QString &autosaveBaseName, bool wasR
                 rex.match(QFileInfo(autosaveBaseName).fileName()).hasMatch() &&
                 QFile::exists(autosaveBaseName)) {
 
-            KisUsageLogger::log(QString("Removing autosave file: %1").arg(autosaveBaseName));
-            QFile::remove(autosaveBaseName);
+            removeAutoSave(autosaveBaseName);
         }
     }
 }

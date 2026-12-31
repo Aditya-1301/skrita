@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Skrita
+Comment=Paint with Skrita
+Exec=@LAUNCHER@ %F
+Icon=krita
+Terminal=false
+Categories=Graphics;2DGraphics;RasterGraphics;
+MimeType=application/x-krita;

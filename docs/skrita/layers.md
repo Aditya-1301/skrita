@@ -1,74 +1,199 @@
-# Compact native layers overlay (ADI-3)
+# Compact native layers overlay (ADI-29)
 
 Implementation: `plugins/extensions/skrita/layers/SkritaLayers.{h,cpp}`.
-This is a child widget, never a docker or separate monitor window. It preserves
-all node types through `KisNodeModel`, including nested advanced layers and masks.
-Rows show the native thumbnail, name, selection highlight and explicit hidden
-label. Advanced restores the captured normal workspace for full layer controls.
+The layers palette is a child of the Skrita overlay. Its **Layer actions →
+Advanced layer controls** command opens a scrollable child page in that same
+palette; **Back to layers** returns to the tree. No layer control calls a
+workspace restore/switch action or opens the stock layer docker. The parent
+shell owns its internal close/welcome bookkeeping separately.
 
-## Integration
+The interaction reference is the official [Sketchbook desktop Layer Editor](https://www.sketchbook.com/blog/getting-started-on-mac-and-windows),
+especially its blend-mode header, opacity slider/value, visibility, layer lock,
+groups and transparency lock. Skrita retains Krita's native alpha-inheritance
+semantics rather than relabeling it as Sketchbook's clipping mask.
 
-Include the fragment before `kis_add_library` in the owning plugin CMakeLists:
+## Controls
 
-```cmake
-include(layers/CMakeLists.txt)
-```
+The regular page keeps native 48-pixel thumbnails, 64-pixel rows, names,
+selection, nested groups/masks, the explicit hidden label and native internal
+move validation. Add paint layer, delete and duplicate stay in the compact
+button row. The actions menu also provides raise, lower, rename and visibility.
 
-It appends to `kritaskrita_SOURCES` and needs the existing `kritaui` linkage.
-After workspace initialization has established its overlay parent and toolbar:
+Opacity is available on both pages: a 44-pixel-high absolute-position slider
+with a 24-pixel handle and an editable 0–100 percent field. A tap/drag changes
+the displayed percent and commits one native opacity command on release.
+Keyboard/wheel slider changes and completed percent edits use the same native
+command path. Undo immediately refreshes both controls. Unchanged percent
+fields do not submit a command on focus loss. Escape, capture loss, workspace
+cancellation, document switches and active-node changes discard unfinished
+slider gestures. Slider drags do not preview canvas opacity before release.
+
+The advanced page supplies:
+
+- The native categorized `KisCompositeOpComboBox`, validated against the current
+  composite operation's parent color space. Unsupported modes remain disabled.
+- Full-width, 44-pixel **Visible**, **Locked**, **Inherit alpha** and **Lock alpha**
+  rows, reflecting only properties exposed by the native selected node.
+- **New group**, **Group selected layer**, **Ungroup**, context-named **Merge
+  with layer below / Merge group**, **Duplicate layer** and **Delete layer**.
+
+Each structural button follows its native action's enabled state, with additional
+checks for group/ungroup and merge applicability. Locked nodes disable opacity,
+blend mode and alpha edits while remaining unlockable and visibility-toggleable.
+Ordinary masks disable opacity/blend mode; native colorize-mask support is
+preserved. Pass-through groups disable blend selection. Missing alpha properties
+stay disabled. Merge below requires an editable layer below; group merge is
+explicitly named and its tooltip explains native group rasterization.
+
+Opening Advanced never converts, flattens or replaces a layer. Grouping,
+reordering, duplication and properties preserve native node types. Only an
+explicit merge requests native merge behavior. There is no Flatten All command.
+This is a single-selection editor; structural commands set the native selection
+to the displayed active node so an unrelated prior native multi-selection is
+never used implicitly.
+
+The advanced page has its own scroll area, light palette and native blend-popup
+palette. It does not force horizontal scrolling at the parent's 200/232-pixel
+responsive widths. The default geometry is 232 × 540 logical pixels; the parent
+continues to clamp placement/size to the available drawing area. Saved geometry
+and visibility continue to be owned by the parent shell.
+
+## Integration and native commands
+
+Include `layers/CMakeLists.txt` before `kis_add_library` in the owning plugin.
+It appends the layer source to `kritaskrita_SOURCES` and uses `kritaui` linkage.
+After the overlay parent exists, call:
 
 ```cpp
 #include "layers/SkritaLayers.h"
 createSkritaLayers(workspace, viewManager);
 ```
 
-Call once per workspace/view manager. The factory registers `layers` with
-`SkritaWorkspace::registerOverlay`, supplying the toolbar action named
-`skrita_toggle_layers`. Registration failure deletes the widget and returns null.
-The workspace owns placement/visibility persistence in its isolated settings,
-clamping, reset and workspace visibility. Close hides and saves; header drag
-saves only on release and Escape restores the starting position. Workspace
-cancellation restores an unfinished move before resize/display clamping.
+Call once per workspace/view manager. The factory registers `layers` and the
+`skrita_toggle_layers` component action. Registration failure deletes the widget.
+Close hides/saves the palette; header dragging saves only on release, and Escape
+restores its starting position.
 
-## Native operations and lifetime
+Opacity and blend mode use `KisNodeManager::setNodeOpacity` and
+`setNodeCompositeOp`. The four property rows use `trySetNodeProperties`, preserving
+the native property-command undo policy. Structural actions are
+`add_new_paint_layer`, `add_new_group_layer`, `create_quick_group`, `quick_ungroup`,
+`merge_layer`, `duplicatelayer` and `remove_layer`. Rename and internal drops use
+the native node model. Undo/redo use Krita's existing stack.
 
-Add, duplicate and delete trigger the enabled native actions
-`add_new_paint_layer`, `duplicatelayer`, `remove_layer`. Rename uses model EditRole;
-visibility uses `trySetNodeProperties`; opacity commits on editingFinished through
-`setNodeOpacity`. Raise/lower use the node manager. Internal move drag/drop uses
-the native model hierarchy validation and undoable insertion adapter. No node is
-flattened or converted. Undo/redo remain the native toolbar/keyboard commands.
-Visibility follows native property-command undo policy (including its stateless
-property exceptions); there is no replacement undo stack.
+Document changes cancel editing/capture, detach the old model, destroy it before
+its selection adapter and bind the new document's shape controller. Every command
+validates both workspace and view-manager document identity. The transient drag
+node is cleared on release/cancellation; opacity signal observation uses a weak
+pointer and is disconnected when the selected node changes. Native model signals
+refresh properties and enabled state; opacity also follows `opacityChanged` to
+avoid delayed undo refresh. No canvas event forwarding or global recognizer is
+installed. Qt tablet-to-widget mouse synthesis remains the pen-input path.
 
-Document context changes cancel transient editing/owned drag, detach and destroy
-the old model before its adapter, then bind the new document's shape controller.
-Actions validate both workspace and view-manager document identity before use.
-No retained layer pointer survives document switching. Selection uses the native
-selection and activation adapters. The model supplies asynchronous node updates.
-Workspace deactivation cancels edits and capture without unbinding the document.
+## Isolated Qt5 and Xvfb verification
 
-Controls use native Qt widget input and mouse capture; Qt's tablet-to-widget
-mouse synthesis is retained rather than processing the same tip twice. Header
-capture failure cancels the move. Layer drag remains owned by Qt's internal drag
-loop, and workspace cancellation cancels only this tree's active drag. Button
-operations retain prior focus; rename and numeric editors retain text focus.
-No canvas event forwarding or global touch recognizer is installed.
+The saved checks live under `plugins/extensions/skrita/layers/tests/`:
 
-## Validation evidence and remaining gates
+- `compile_runtime.py` regenerates and builds the current `/src` plugin graph
+  with the canonical container build helper, including Brush Properties and its
+  metaobjects. It then recompiles only the staged Layers source to add a
+  test-only export reading `SkritaWorkspace::isActive()`. The export is never
+  added to product source. `SKRITA_JOBS` defaults to 2; `--layers-only` reuses an
+  already rebuilt current plugin graph.
+- `run_runtime.py` creates its own profile and Xvfb display, launches the real
+  application and requires a passing JSON report and normal exit. Teardown runs
+  in a separate callback after native synchronized events have drained, then
+  clears/closes only the disposable documents and closes the native windows.
+- `interaction.py` drives the real widgets with Qt pointer/keyboard events and
+  checks document state and native undo, plus the actual workspace flag, native
+  dock visibility, menubar visibility and compact toolbar ownership.
+- `run_lifecycle.py` / `lifecycle.py` verify the first single-Background drawing,
+  complete close, KRA reopen and a normal KRA file-argument launch. They run both
+  first-paint and delayed startup callbacks with separate private profiles. Each
+  document transition returns to the outer event loop before bounded readiness
+  polling. Assertions read the actual `KisNodeModel`, its rows/current index,
+  opacity controls, native node types and pixel hashes, without setting or
+  reading `Document.activeNode()` to force native synchronization.
 
-On 2026-12-31, isolated `c++ -fsyntax-only` in container
-`skrita-adi21-resume` passed with no diagnostics using the compiler definitions,
-include directories and options extracted from
-`podman exec skrita-adi21-resume ninja -C /build -t commands` for
-`plugins/extensions/imagesplit/imagesplit.cpp`. Only output/source/compile-mode
-arguments were replaced. No baseline build files were changed and no full build
-or interactive GUI test was performed.
+Run only inside a fresh container from `localhost/skrita-sprint1-ready`, with
+network disabled and `/src` mounted read-only. Do not mount host profiles,
+artwork, display sockets or session buses. From the checkout:
 
-Runtime acceptance remains required: all operations plus undo/redo; document
-switch/close during rename, opacity edit and drag; pen synthesized-mouse routing,
-release outside, capture loss, Escape, deactivation and mixed-DPI moves on the
-target X11/Wayland backend; KRA persistence under ADI-24. In particular Qt drag
-cancellation and tablet synthesis are platform behavior, not established by a
-syntax check. Native hierarchy validation must be exercised with groups/masks,
-locked and advanced layers. The workspace starts with a 232 × 540 palette, switches to 200 DIP wide below 1100 DIP and initially hides it there unless the user has saved a visibility preference. Visual/user review is pending.
+```sh
+podman run -d --name skrita-layers-check --network none --security-opt label=disable -v "$PWD:/src:ro" --entrypoint /bin/bash localhost/skrita-sprint1-ready -c 'sleep infinity'
+podman exec skrita-layers-check cp -a /src/plugins/extensions/skrita /tmp/layers-plugin
+podman exec -w /build -e SKRITA_JOBS=2 skrita-layers-check python3 /tmp/layers-plugin/layers/tests/compile_runtime.py
+podman exec skrita-layers-check python3 /tmp/layers-plugin/layers/tests/run_lifecycle.py
+podman exec skrita-layers-check python3 /tmp/layers-plugin/layers/tests/run_runtime.py
+```
+
+The build helper refuses to instrument source outside a disposable `/tmp`
+plugin copy in a container; both launchers also require a container. All build
+and runtime writes go to that disposable container. Reports and captures live
+under `/layers-result`; no existing application, profile, artwork or host
+display is used or restarted.
+
+### Native synchronization and the apparent empty-model regression
+
+A synchronous Python test can show zero model rows, no active selection and
+disabled 0% opacity indefinitely even when the model is bound to the correct
+document. `KisApplication::notify()` deliberately postpones
+`KisSynchronizedConnection` events while event handling is recursive, then
+delivers them when the outer handler returns. The shape controller's dummy
+graph and native node activation use these events. `QApplication.processEvents()`
+and `QTest.qWait()` inside one callback keep that outer handler on the stack;
+waiting longer there does not make the layer context ready.
+
+`Document.activeNode()` and `Document.setActiveNode()` both call
+`forceDeliverAllSynchronizedEvents()`. The earlier multi-layer interaction
+fixture explicitly selected Ink, so it did not exercise this timing. Lifecycle
+tests must instead schedule a continuation and return from the current callback
+after adding/reopening a view. A polling loop nested inside the same callback,
+or a timer invoked by that nested loop, still holds the native barrier.
+
+The supplied failing binary reproduced zero rows/disabled 0% after a nested
+1.8-second wait, then displayed its native Background row selected at enabled
+100% as soon as the callback returned to a genuine outer-loop continuation.
+This diagnosis does not require a product-side timer, a forced synchronization
+flush, a replacement model, or edits to native document/selection state.
+
+On 2026-12-31, the real Qt5 compile/link and all 64 Xvfb interaction checks
+passed in `skrita-layers-sprint1`, including the parent's updated Skrita-only
+shell. Verified: opening Advanced preserves `m_active == true`, no native dock
+panels/menubar appear, percent and slider opacity changes undo, percent/slider
+refresh after undo, one undo restores a whole drag, Escape/selection change
+cancel a drag, native Multiply selection/undo, lock/visibility changes,
+mask/alpha applicability, pass-through blend disablement, native node-type
+preservation, alpha-property changes/undo, duplicate/undo, new group/undo,
+group/ungroup/undo, merge below/undo, explicit group rasterization/undo (restoring
+the original group and its mask-bearing layer), delete/undo and actual visible
+control regions after structural undo. The application exited normally. Local
+review artifacts are `/tmp/skrita-layers-result.json`,
+`/tmp/skrita-layers-advanced-initial.png` and `/tmp/skrita-layers-advanced.png`.
+
+The empty-model regression recheck used two fresh containers,
+`skrita-layers-regression` and `skrita-layers-validation`, with `--network none`,
+only the checkout mounted at `/src:ro`, and Xvfb created inside each container.
+The current shell, brush library and Brush Properties sources matched the
+shared checkout. The current CMake/autogen build passed with `SKRITA_JOBS=2`;
+all 66 lifecycle checks and all 64 interaction checks passed with normal exit 0.
+The lifecycle checks include exact single-Background rows/current selection,
+enabled 100% opacity, model detachment at close, native paint-layer type, pixel
+hashes and clean-state preservation after KRA reopen and file-argument launch.
+Read-only native inspection confirmed that the model used the correct document
+shape controller even during the nested-callback stall: its dummy graph changed
+from zero dummies to root plus Background after returning to the outer loop.
+No product Layers source change was needed for this failure. Local evidence is
+under `/tmp/skrita-layers-investigation/`, including `native-context.json`,
+`baseline-nested.json`, `lifecycle-current/summary.json`, `interaction.json`,
+the build log, application logs and captures.
+
+Remaining hardware gates: physical stylus synthesis, touch scrolling, release
+outside/capture loss on the target X11/Wayland backend, mixed-DPI movement and
+small-screen visual review. The runtime fixture is RGBA/U8 with paint layers,
+groups and a transparency mask. The separate lifecycle fixture adds single-layer KRA
+round-trip and file-argument coverage; other color spaces/node families remain
+unexercised. The native blend selector provides its existing
+categorized list; the compact page does not expose editing the contents of
+filter/vector/mask nodes, pass-through toggling, color labels or multi-selection.
+These nodes remain native and are never automatically converted.

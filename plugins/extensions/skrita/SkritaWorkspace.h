@@ -36,8 +36,6 @@ public:
     void saveOverlay(const QString &id); // Call after a completed move/visibility change.
 
 public Q_SLOTS:
-    void toggleWorkspace();
-    void restoreNormalWorkspace();
     void resetLayout();
 
 Q_SIGNALS:
@@ -65,7 +63,8 @@ private:
     void addNativeAction(const char *id);
     bool saveNormal();
     bool loadNormal();
-    void makeNormalReachable();
+    void preserveNativeSettings();
+    void updateEmptyShell();
 
     struct Overlay {
         QPointer<QWidget> widget;
@@ -75,18 +74,19 @@ private:
     QPointer<KisMainWindow> m_window;
     QPointer<QToolBar> m_toolbar;
     QPointer<QLabel> m_title;
-    KisAction *m_toggle = nullptr;
-    KisAction *m_restore = nullptr;
+    QPointer<QWidget> m_emptyShell;
     KisAction *m_reset = nullptr;
     QHash<QString, Overlay> m_overlays;
     QStringList m_overlayOrder;
     QMetaObject::Connection m_modifiedConnection;
     QString m_normalKey;
-    KConfigGroup m_normalAutoSaveGroup;
-    bool m_normalAutoSave = false;
+    KConfigGroup m_nativeConfigGroup;
+    QByteArray m_normalState;
+    bool m_normalMenu = true;
+    bool m_normalStatus = true;
+    bool m_showingDocument = false;
     bool m_active = false;
     bool m_initialized = false;
-    bool m_pendingRecovery = false;
     bool m_settingShortcut = false;
     bool m_refreshQueued = false;
     bool m_changingWorkspace = false;

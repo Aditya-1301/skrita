@@ -3,25 +3,10 @@
 <ActionCollection version="2" name="Krita">
   <Actions category="Skrita">
     <text>Skrita workspace</text>
-    <Action name="skrita_toggle_workspace">
-      <text>Skrita workspace</text>
-      <toolTip>Switch between Skrita and your normal workspace</toolTip>
-      <shortcut>Ctrl+Shift+F12</shortcut>
-      <isCheckable>true</isCheckable>
-      <activationFlags>0</activationFlags>
-      <activationConditions>0</activationConditions>
-    </Action>
-    <Action name="skrita_restore_normal_workspace">
-      <text>Restore normal workspace</text>
-      <toolTip>Restore the captured normal Krita workspace</toolTip>
-      <shortcut></shortcut>
-      <activationFlags>0</activationFlags>
-      <activationConditions>0</activationConditions>
-    </Action>
     <Action name="skrita_reset_layout">
       <text>Reset Skrita layout</text>
       <toolTip>Reset Skrita overlay positions without changing the document</toolTip>
-      <shortcut></shortcut>
+      <shortcut>Ctrl+Shift+F12</shortcut>
       <activationFlags>0</activationFlags>
       <activationConditions>0</activationConditions>
     </Action>
