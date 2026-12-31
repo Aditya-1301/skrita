@@ -12,7 +12,11 @@ Only the visible hub, fan/command rectangles, and their short connecting route r
 
 ## Puck feedback
 
-Both pucks stay circular, and their rectangular corners pass input through to the underlying widget. The size puck permanently shows **Size**, the native size in document pixels, and **Opacity** with its percentage. Press the face (including the labels). Drag up for more brush opacity or down for less, or left/right for size. After eight logical pixels the dominant direction locks and turns blue until release. Every two vertical pixels change opacity by one percentage point. This affects subsequent strokes and leaves the layer opacity alone. Tap for numeric entry. Drag the small bottom bar to move the puck. Its blue rim indicates an active numeric editor. The existing `skrita_toggle_brush_puck` action is checkable and follows widget visibility; shell integration can keep its current trigger connection.
+Both pucks stay circular, and their rectangular corners pass input through to the underlying widget. The size puck permanently shows **Size**, the native size in document pixels, and **Opacity** with its percentage. Press the face (including the labels). Drag up for more brush opacity or down for less, or left/right for size. After eight logical pixels the dominant direction locks and turns blue until release. Every two vertical pixels change opacity by one percentage point. This affects subsequent strokes and leaves the layer opacity alone. Tap for numeric entry. Drag the small bottom bar to move the puck. Its blue rim indicates an active numeric editor. Open the arrow on **Size + Colour** (or **Pucks** on a narrow window) to show either puck independently. The main button is highlighted when both are visible. Press it to hide both or to restore both if either is hidden. Visibility is saved separately for each puck.
+
+On the canvas, **S** switches between the last two brush presets. The existing previous-preset shortcut remains available.
+
+Drag the colour puck left to reduce saturation or right to increase it. Drag up to lighten or down to darken. The first eight pixels distinguish a drag from a tap. Escape cancels a drag. Use the small bottom grip to reposition the puck. Tap the face to open a hue ring and saturation/lightness diamond. The top is white, the bottom black, the left edge grey and the right edge fully saturated.
 
 The colour puck permanently identifies **Colour**, or **Eraser** while the native eraser resource is enabled. The sampled foreground fills its centre, and an open selection transaction has a checked blue rim. Tooltips/accessibility text explain purpose, opening, moving and state. The selector has a Foreground colour heading and an explicit **Eraser mode (transparent paint)** checkbox. The numeric brush and colour panels remain rectangular. Zooming or changing brush resources leaves an in-progress hex entry intact until you apply a colour or cancel.
 
@@ -20,7 +24,7 @@ The colour puck permanently identifies **Colour**, or **Eraser** while the nativ
 
 Selection is routed to the existing window-local Krita resources:
 
-1. HSV, hex, previous and recent colour choices create/retain `KoColor` values and call `KisCanvasResourceProvider::setFGColor`.
+1. Hue ring, HSL diamond, hex, previous and recent colour choices create/retain `KoColor` values and call `KisCanvasResourceProvider::setFGColor`.
 2. `libs/ui/kis_canvas_resource_provider.cpp` writes `KoCanvasResource::ForegroundColor` to the canvas resource manager and emits `sigFGColorChanged`.
 3. `libs/ui/tool/kis_resources_snapshot.cpp` reads that same `ForegroundColor` resource into `currentFgColor` when the native painting stroke takes its resource snapshot.
 
@@ -28,7 +32,7 @@ Two previous behaviors made selection appear broken. The hue ring retained zero 
 
 Choosing a colour turns native eraser mode off so subsequent strokes paint that colour. The user can explicitly re-enable erasing with the labelled checkbox; committing unchanged numeric text preserves that choice. Explicit Cancel/Escape and workspace/display/document cancellation restore the exact opening `KoColor` and eraser snapshot. Foreground choices continue to use the renderer's painting colour space and display conversions, as before.
 
-Tablet hue/SV and move sequences record the initiating device ID. Secondary-button presses do not start selection or movement, and other contacts do not update an owned sequence. Accepted tablet UI input suppresses its synthesized mouse duplicate for 250 ms. This suppression starts only for owned puck controls, so normal tablet-to-button synthesis elsewhere remains available. Mouse gestures use an explicit grab; pen gestures use Qt tablet press routing plus a window-local filter for an owned sequence. Cancellation clears an in-progress colour-face press and consumes its matching tail, preventing a delayed release from reopening the picker. Filters are scoped to the owning application window.
+Tablet hue/diamond and move sequences record the initiating device ID. Secondary-button presses do not start selection or movement, and other contacts do not update an owned sequence. Accepted tablet UI input suppresses its synthesized mouse duplicate for 250 ms. This suppression starts only for owned puck controls, so normal tablet-to-button synthesis elsewhere remains available. Mouse gestures use an explicit grab; pen gestures use Qt tablet press routing plus a window-local filter for an owned sequence. Cancellation clears an in-progress colour-face press and consumes its matching tail, preventing a delayed release from reopening the picker. Filters are scoped to the owning application window.
 
 ## Integration and validation
 

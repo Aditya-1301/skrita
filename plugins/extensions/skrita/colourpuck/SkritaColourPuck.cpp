@@ -40,7 +40,7 @@ class ColourFace : public QPushButton {
 public:
     explicit ColourFace(QWidget *p) : QPushButton(p) {
         setAccessibleName(tr("Foreground colour puck"));
-        setToolTip(tr("Colour: click or press Space to choose the foreground paint colour. The checked rim means the selector is open. Drag the lower rim to move."));
+        setToolTip(tr("Drag left or right for saturation, up or down for lightness. Tap for the colour wheel. Move using the bottom bar."));
         setCheckable(true);
     }
     QColor color = Qt::black;
@@ -73,7 +73,7 @@ class PuckGrip : public QPushButton {
 public:
     using QPushButton::QPushButton;
     void paintEvent(QPaintEvent *) override {
-        QPainter p(this);p.setRenderHint(QPainter::Antialiasing);p.setPen(QPen(QColor("#8f9698"),1.4));p.drawLine(46,34,60,34);
+        QPainter p(this);p.setRenderHint(QPainter::Antialiasing);p.setPen(QPen(QColor("#8f9698"),1.4));p.drawLine(46,6,60,6);
     }
 };
 QPushButton *button(const QString &text, QWidget *parent) {
@@ -91,29 +91,43 @@ public:
     int region = 0;
     qint64 pointer = 0;
     QElapsedTimer lastTablet;
-    Wheel(QWidget *p): QWidget(p) { setFixedSize(240,240); setFocusPolicy(Qt::StrongFocus); setAccessibleName("Hue ring and saturation/value square"); }
-    QRect square() const { return QRect(65,65,110,110); }
+    Wheel(QWidget *p): QWidget(p) { setFixedSize(240,240); setFocusPolicy(Qt::StrongFocus); setAccessibleName("Hue ring and saturation/lightness diamond"); }
+    int hue = 0;
+    static QColor diamond(int hue, double x, double y) {
+        const double light = qBound(0., .5-y/140., 1.);
+        const double halfWidth = qMax(1., 70.-qAbs(y));
+        return QColor::fromHslF(hue/360., qBound(0., .5+x/(2*halfWidth), 1.), light);
+    }
     void paintEvent(QPaintEvent *) override {
         QPainter p(this); p.setRenderHint(QPainter::Antialiasing);
         QConicalGradient ring(120,120,0);
         for (int i=0;i<=12;++i) ring.setColorAt(i/12.0,display?display(QColor::fromHsv((i*30)%360,255,255)):QColor::fromHsv((i*30)%360,255,255));
         p.setPen(QPen(QBrush(ring),44)); p.drawEllipse(QPointF(120,120),96,96);
-        QImage sv(110,110,QImage::Format_RGB32);
-        for(int y=0;y<110;++y)for(int x=0;x<110;++x){QColor c=QColor::fromHsvF(qMax(0,value.hsvHue())/360.0,x/109.0,1-y/109.0);sv.setPixelColor(x,y,display?display(c):c);}
-        p.drawImage(square(),sv);
-        p.setPen(QPen(Qt::white,2));p.setBrush(Qt::NoBrush);
-        p.drawEllipse(QPointF(65+value.hsvSaturationF()*110,65+(1-value.valueF())*110),5,5);
-        const double a=qDegreesToRadians(double(qMax(0,value.hsvHue())));
+        QImage field(141,141,QImage::Format_ARGB32);
+        field.fill(Qt::transparent);
+        for (int y=-70; y<=70; ++y) {
+            const int width = 70-qAbs(y);
+            for (int x=-width; x<=width; ++x) {
+                const QColor c = diamond(hue,x,y);
+                field.setPixelColor(x+70,y+70,display ? display(c) : c);
+            }
+        }
+        p.drawImage(50,50,field);
+        const double y = 140*(.5-value.lightnessF());
+        const QPointF marker(120+(70-qAbs(y))*(2*value.hslSaturationF()-1),120+y);
+        p.setPen(QPen(Qt::black,4));p.setBrush(Qt::NoBrush);
+        p.drawEllipse(marker,5,5);
+        p.setPen(QPen(Qt::white,2));
+        p.drawEllipse(marker,5,5);
+        const double a=qDegreesToRadians(double(hue));
         p.drawEllipse(QPointF(120+96*qCos(a),120-96*qSin(a)),6,6);
     }
     void adjust(QPointF pos) {
-        int h=qMax(0,value.hsvHue());
         if(region==1) {
-            h=(qRound(qRadiansToDegrees(qAtan2(120-pos.y(),pos.x()-120)))+360)%360;
+            hue=(qRound(qRadiansToDegrees(qAtan2(120-pos.y(),pos.x()-120)))+360)%360;
             const auto sv=SkritaColour::visibleHue(value.hsvSaturationF(),value.valueF());
-            value.setHsvF(h/360.0,sv.saturation,sv.value);
-        }
-        else value.setHsvF(h/360.0,qBound(0.0,(pos.x()-65)/110,1.0),qBound(0.0,1-(pos.y()-65)/110,1.0));
+            value.setHsvF(hue/360.0,sv.saturation,sv.value);
+        } else value=diamond(hue,pos.x()-120,pos.y()-120);
         update(); if(changed) changed(value);
     }
     bool event(QEvent *e) override {
@@ -133,7 +147,7 @@ public:
                 tablet=tp;
                 if(tp) pointer=static_cast<QTabletEvent*>(e)->uniqueId();
                 const double radius=QLineF(pos,QPointF(120,120)).length();
-                region=square().contains(pos.toPoint())?2:(radius>=74 && radius<=120?1:0);
+                region=(pos-QPointF(120,120)).manhattanLength()<=70?2:(radius>=74 && radius<=120?1:0);
                 down=region!=0;
                 if(down){
                     if (!tablet) {grabMouse();if(mouseGrabber()!=this){down=false;e->accept();return true;}}
@@ -173,6 +187,28 @@ struct SkritaColourPuck::Private {
     bool registered=false;
     bool originalErase=false, editing=false, moving=false, sampling=false, writing=false, consumeRelease=false;
     QPoint origin, press;
+    bool adjusting=false, adjustPen=false, adjustErase=false;
+    int axis=0;
+    KoColor startColour;
+    QPoint startPoint;
+    qint64 adjustId=0;
+    QPointer<KisDocument> adjustDoc;
+    void endAdjustment(bool restore) {
+        if (!adjusting) return;
+        if (restore) {
+            consumeRelease=true;
+            tailTablet=adjustPen;
+            tailPointer=adjustId;
+        }
+        adjusting=false;
+        swatch->setDown(false);
+        if (QWidget::mouseGrabber()==swatch) swatch->releaseMouse();
+        if (restore && axis && workspace && adjustDoc && workspace->activeDocument()==adjustDoc && resources()) {
+            resources()->setFGColor(startColour);
+            resources()->setEraserMode(adjustErase);
+        }
+        adjustDoc.clear();
+    }
     QString tool;
     bool editable() const {
         return workspace && workspace->isActive() && view && workspace->activeDocument() && workspace->activeDocument()->isReadWrite()
@@ -190,6 +226,8 @@ struct SkritaColourPuck::Private {
         swatch->setAccessibleDescription(q->tr("Foreground %1. %2. Selector %3.").arg(color.toQColor().name(),face->erasing?q->tr("Eraser on"):q->tr("Paint colour on"),editing?q->tr("open"):q->tr("closed")));
         const QString style = QString("background-color:%1; color:%2").arg(shown.name(),shown.lightness()<128?"white":"black");
         if (current->styleSheet() != style) current->setStyleSheet(style);
+        const int currentHue = color.toQColor().hslHue();
+        if (currentHue >= 0) wheel->hue = currentHue;
         if (editing && !writing) {
             wheel->value=color.toQColor();
             wheel->update();
@@ -217,12 +255,12 @@ SkritaColourPuck::SkritaColourPuck(SkritaWorkspace *w,KisViewManager *v):QObject
     d->puck->setMask(QRegion(QRect(2,2,104,104),QRegion::Ellipse));
     d->puck->setAccessibleName(tr("Foreground colour puck"));
     d->swatch=new ColourFace(d->puck);d->swatch->setGeometry(0,0,108,108);
-    d->grip=new PuckGrip(d->puck);d->grip->setGeometry(0,64,108,44);d->grip->setAccessibleName(tr("Move colour puck"));d->grip->setToolTip(tr("Drag the rim to move colour"));d->grip->installEventFilter(this);
+    d->grip=new PuckGrip(d->puck);d->grip->setGeometry(0,92,108,16);d->grip->setAccessibleName(tr("Move colour puck"));d->grip->setToolTip(tr("Drag the rim to move colour"));d->grip->installEventFilter(this);
     d->panel=new QFrame(w->overlayParent());d->panel->setObjectName(QStringLiteral("skrita_colour_selector"));d->panel->setAccessibleName(tr("Foreground colour selector"));d->panel->setFrameShape(QFrame::StyledPanel);d->panel->setAutoFillBackground(true);SkritaVisual::apply(d->panel);
     auto *outer=new QVBoxLayout(d->panel);outer->setContentsMargins(0,0,0,0);
     auto *scroll=new QScrollArea(d->panel);scroll->setWidgetResizable(true);outer->addWidget(scroll);
-    auto *content=new QWidget;scroll->setWidget(content);
-    auto *box=new QVBoxLayout(content);box->addWidget(new QLabel(tr("Foreground colour"),content));d->wheel=new Wheel(d->panel);box->addWidget(d->wheel,0,Qt::AlignHCenter);
+    auto *content=new QWidget;SkritaVisual::apply(content);scroll->setWidget(content);
+    auto *box=new QVBoxLayout(content);box->addWidget(new QLabel(tr("Foreground colour"),content));d->wheel=new Wheel(d->panel);d->wheel->setObjectName(QStringLiteral("skrita_colour_wheel"));box->addWidget(d->wheel,0,Qt::AlignHCenter);
     auto *swatches=new QHBoxLayout;d->previous=button(tr("Previous"),d->panel);d->current=button(tr("Current"),d->panel);swatches->addWidget(d->previous);swatches->addWidget(d->current);box->addLayout(swatches);
     box->addWidget(new QLabel(tr("Hex colour"),d->panel));
     d->entry=new QLineEdit(d->panel);d->entry->setMinimumHeight(44);d->entry->setAccessibleName(tr("sRGB hexadecimal colour"));box->addWidget(d->entry);
@@ -301,6 +339,7 @@ bool SkritaColourPuck::commit(){
     return true;
 }
 void SkritaColourPuck::cancel(){
+    d->endAdjustment(true);
     if(!d->puck || !d->panel || !d->wheel){d->stopSample();d->editing=false;d->moving=false;return;}
     auto *face=static_cast<ColourFace*>(d->swatch.data());
     if(d->moving || d->wheel->down || face->penDown){
@@ -321,7 +360,7 @@ void SkritaColourPuck::cancel(){
 bool SkritaColourPuck::eventFilter(QObject *object,QEvent *event){
     auto *target=qobject_cast<QWidget*>(object);
     const bool sameWindow=target && d->puck && target->window()==d->puck->window();
-    if (event->type()==QEvent::ApplicationDeactivate){if(d->editing || d->moving)cancel();return false;}
+    if (event->type()==QEvent::ApplicationDeactivate){if(d->editing || d->moving || d->adjusting)cancel();return false;}
     if (!sameWindow || !d->wheel)return QObject::eventFilter(object,event);
     if(event->type()==QEvent::WindowDeactivate){cancel();return false;}
     if ((object==d->swatch || object==d->wheel || object==d->grip || (d->wheel->down && d->wheel->tablet) || (d->moving && d->moveTablet)) &&
@@ -365,6 +404,58 @@ bool SkritaColourPuck::eventFilter(QObject *object,QEvent *event){
     }
     const bool pointerEvent=event->type()==QEvent::TabletPress || event->type()==QEvent::TabletMove || event->type()==QEvent::TabletRelease ||
         event->type()==QEvent::MouseButtonPress || event->type()==QEvent::MouseMove || event->type()==QEvent::MouseButtonRelease;
+    if (d->adjusting && ((object==d->swatch && (event->type()==QEvent::Hide || event->type()==QEvent::UngrabMouse))
+        || (event->type()==QEvent::KeyPress && static_cast<QKeyEvent*>(event)->key()==Qt::Key_Escape))) {
+        d->endAdjustment(true);
+        return event->type()==QEvent::KeyPress;
+    }
+    if (pointerEvent && !d->editing && (object==d->swatch || d->adjusting)) {
+        const bool pen=event->type()==QEvent::TabletPress || event->type()==QEvent::TabletMove || event->type()==QEvent::TabletRelease;
+        const bool press=event->type()==QEvent::TabletPress || event->type()==QEvent::MouseButtonPress;
+        const bool release=event->type()==QEvent::TabletRelease || event->type()==QEvent::MouseButtonRelease;
+        auto *t=pen?static_cast<QTabletEvent*>(event):nullptr;
+        auto *m=pen?nullptr:static_cast<QMouseEvent*>(event);
+        const QPoint point=pen?t->globalPos():m->globalPos();
+        if (press && !d->adjusting && (pen?t->button():m->button())==Qt::LeftButton &&
+            (pen?t->buttons():m->buttons())==Qt::LeftButton && d->editable()) {
+            d->adjusting=true;
+            d->adjustPen=pen;
+            d->adjustId=pen?t->uniqueId():0;
+            d->axis=0;
+            d->startPoint=point;
+            d->startColour=d->resources()->fgColor();
+            d->adjustErase=d->resources()->eraserMode();
+            d->adjustDoc=d->workspace->activeDocument();
+            d->swatch->setDown(true);
+            if (!pen) d->swatch->grabMouse();
+        }
+        if (!d->adjusting) return false;
+        event->accept();
+        if (pen!=d->adjustPen || (pen && t->uniqueId()!=d->adjustId)) return true;
+        if (!d->editable() || d->workspace->activeDocument()!=d->adjustDoc) {
+            d->endAdjustment(true);
+            return true;
+        }
+        const QPoint delta=point-d->startPoint;
+        if (!d->axis && qMax(qAbs(delta.x()),qAbs(delta.y()))>=8)
+            d->axis=qAbs(delta.x())>qAbs(delta.y())?1:2;
+        if (d->axis) {
+            const QColor base=d->startColour.toQColor();
+            const double saturation=qBound(0.,base.hslSaturationF()+(d->axis==1?delta.x()/150.:0.),1.);
+            const double light=qBound(0.,base.lightnessF()-(d->axis==2?delta.y()/150.:0.),1.);
+            const double hue=base.hslHue()<0?d->wheel->hue/360.:base.hslHueF();
+            KoColor c(QColor::fromHslF(hue,saturation,light,base.alphaF()),KoColorSpaceRegistry::instance()->rgb8());
+            c.convertTo(d->startColour.colorSpace());
+            d->resources()->setFGColor(c);
+            d->resources()->setEraserMode(false);
+        }
+        if (release && (pen?t->button():m->button())==Qt::LeftButton) {
+            const bool tap=!d->axis;
+            d->endAdjustment(false);
+            if (tap) d->swatch->click();
+        }
+        return true;
+    }
     if(pointerEvent && (object==d->grip || d->moving)){
         const bool tablet=event->type()==QEvent::TabletPress || event->type()==QEvent::TabletMove || event->type()==QEvent::TabletRelease;
         const bool press=event->type()==QEvent::TabletPress || event->type()==QEvent::MouseButtonPress;
