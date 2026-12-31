@@ -44,6 +44,61 @@ autosaves are normally removed by successful saving or a clean close and are
 not a version history. Normal Save / Save As remains necessary. Lower intervals
 increase native background-save work and storage traffic on large documents.
 
+## Quiet recovery and save state
+
+Recovery copies run in the background. They do **not** save or name the user's
+file, reset the document's modified flag, or remove the native save-on-close
+prompt. The default interval and layered KRA recovery writer are unchanged.
+
+Skrita presents a single vocabulary in the compact toolbar, document views,
+MDI tabs/subwindows, tab tooltips and application title:
+
+- New unnamed drawing: **Untitled — Unsaved**.
+- Named drawing with edits: **drawing.kra — Modified**.
+- Named drawing with no pending edits: **drawing.kra**.
+- Recovered and read-only documents retain explicit **Recovered** and
+  **Read-only** labels. Recovered work still needs an explicit Save.
+- The application title ends in **Skrita**. Saving, Save As, switching tabs,
+  native title refreshes and recovery/read-only changes refresh these titles.
+
+The toolbar tooltip explains Save versus Save As, the configured recovery
+interval (or that recovery is off), and, after an actual recovery job completes,
+its outcome. “A recovery copy completed” explicitly allows newer edits to be
+pending; it is not a promise that the latest stroke is durable. Success remains
+quiet. Recovery errors continue through the native error presenter immediately.
+
+### Native source trace and plugin hook
+
+`KisDocument::slotAutoSaveImpl()` emits `statusBarMessage(QString,int)` for
+start and busy postponement; `slotCompleteAutoSaving()` emits completion and
+failure messages. `KisView` connects that signal to its defaulted two-argument
+`slotSavingStatusMessage` overload. The signal contains no autosave category;
+its `isAutoSaving` parameter defaults to false. Moreover, a hidden status bar
+causes floating messages regardless of the force-show-autosave preference.
+Consequently, changing that preference alone cannot quiet Skrita's popups.
+
+The view-owned `SkritaDocumentTools::ViewPresentation` replaces **only** this
+specific document-to-view connection. It suppresses the three localized native
+routine messages (start, busy postponement, success) and forwards all other
+messages, including manual Save/Save As completion and every write error, with
+the original timeout to the native presenter. Matching uses the translated
+format's complete prefix and suffix, not an English substring. Unknown future
+native messages remain visible. Other receivers and normal Krita windows keep
+their native connections and behavior. No global canvas-message preference is
+changed. Real recovery completion feedback uses the public
+`sigCompleteBackgroundSaving` job's `SaveInAutosaveMode` flag and result.
+
+`KisDocument::caption()` supplies the old **Not Saved** text;
+`KisView::slotUpdateDocumentTitle()` copies it to view/subwindow titles, while
+`KisMainWindow`'s native `TabBarFilter` calls `KisView::getTitle()` directly for
+tooltips. The plugin applies the shared title formatter via document signals
+and `windowTitleChanged`, and handles MDI tab tooltips before the native object
+filter. Tab tooltips follow the displayed title even after moving tabs. Native
+QWidget modified flags and native document dirty state remain intact. Existing
+and newly created views are installed separately, once per view, so two views
+of one document each receive the appropriate presentation without broad signal
+disconnection. No native library source was edited for this change.
+
 ## Clear Layer
 
 Clears **all** pixels on the active, plain paint layer, including hidden and
@@ -125,6 +180,25 @@ pixel correctness. Runtime coverage should include the following checks.
 - Fresh preference → 30 seconds; pre-existing positive/zero/negative preferences
   preserved; Cancel and restart persistence; change interval with multiple
   documents already open; managed settings and per-document autosave-off state.
+- Quiet-recovery integration: with Skrita active and a 5-second disposable
+  interval, paint through several recovery attempts; start/busy/success must
+  produce no floating notifications. Check an unnamed drawing stays **Untitled —
+  Unsaved**, a named edited drawing stays **Modified**, and the toolbar tooltip
+  reports a completed recovery copy without claiming newer edits are saved.
+  Verify the toolbar, native view/subwindow, tab, tab tooltip and application
+  title agree; move tabs, switch documents, open a second view/window, and wait
+  for native memory-statistic title refreshes.
+- Explicit Save / Save As: preserve native success and failure feedback; named
+  clean state and the filename update immediately, including Save As between
+  two already-clean paths. Cancelled/failed Save must retain the dirty state.
+  Close an unnamed/modified drawing after successful recovery and confirm the
+  native Save/Discard/Cancel prompt still appears. Recovered and read-only
+  documents keep their labels until native state changes.
+- Induce an actual recovery write failure in a disposable test directory and
+  verify the native error notification remains visible; then restore writes
+  and verify recovery resumes. Set interval 0 and test document-specific
+  autosave-disabled state: tooltips must say recovery is off. Repeat in a normal
+  Krita window/profile: native notifications and titles must remain unchanged.
 - Actual timed native KRA completion and crash recovery of a layered disposable
   drawing; confirm the saved source file is unchanged and UI reports write
   failure. Reuse the native recovery harness rather than manufacturing a KRA.

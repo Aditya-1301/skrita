@@ -179,7 +179,7 @@ struct SkritaColourPuck::Private {
             && view->activeNode() && view->activeNode()->hasEditablePaintDevice() && resources() && view->canvasBase();
     }
     KisCanvasResourceProvider *resources() const { return view?view->canvasResourceProvider():nullptr; }
-    void sync() {
+    void sync(bool refreshEntry = true) {
         if(!resources() || !puck || !panel || !swatch || !current || !wheel || !entry || !erase) return;
         const KoColor color=resources()->fgColor();
         auto *renderer=view->canvasBase()?view->canvasBase()->displayRendererInterface():nullptr;
@@ -190,7 +190,15 @@ struct SkritaColourPuck::Private {
         swatch->setAccessibleDescription(q->tr("Foreground %1. %2. Selector %3.").arg(color.toQColor().name(),face->erasing?q->tr("Eraser on"):q->tr("Paint colour on"),editing?q->tr("open"):q->tr("closed")));
         const QString style = QString("background-color:%1; color:%2").arg(shown.name(),shown.lightness()<128?"white":"black");
         if (current->styleSheet() != style) current->setStyleSheet(style);
-        if(editing && !writing) { wheel->value=color.toQColor();wheel->update();entry->setText(color.toQColor().name());const QSignalBlocker blocker(erase);erase->setChecked(resources()->eraserMode()); }
+        if (editing && !writing) {
+            wheel->value=color.toQColor();
+            wheel->update();
+            // A zoom or brush change can arrive while the user is typing.
+            // Only an actual foreground change may replace pending hex input.
+            if (refreshEntry) entry->setText(color.toQColor().name());
+            const QSignalBlocker blocker(erase);
+            erase->setChecked(resources()->eraserMode());
+        }
     }
     void preview(const KoColor &color) { if(!editing||!editable()||workspace->activeDocument()!=document)return;writing=true;resources()->setFGColor(color);resources()->setEraserMode(false);writing=false;sync(); }
     void stopSample() { if(!sampling)return;sampling=false;if(canvas)canvas->removeEventFilter(q);if(view && view->toolManager()->activeToolId()==QStringLiteral("KritaSelected/KisToolColorSampler"))view->toolManager()->switchToolRequested(tool); }
@@ -244,7 +252,7 @@ SkritaColourPuck::SkritaColourPuck(SkritaWorkspace *w,KisViewManager *v):QObject
     connect(w,&SkritaWorkspace::documentContextChanged,this,[this]{cancel();d->puck->setEnabled(d->editable());d->sync();});
     connect(w,&SkritaWorkspace::workspaceActiveChanged,this,[this](bool){d->puck->setEnabled(d->editable());});
     connect(v->canvasResourceProvider(),&KisCanvasResourceProvider::sigFGColorChanged,this,[this](const KoColor &){d->sync();});
-    connect(v->canvasResourceProvider()->resourceManager(),&KoCanvasResourceProvider::canvasResourceChanged,this,[this](int,const QVariant &){d->sync();});
+    connect(v->canvasResourceProvider()->resourceManager(),&KoCanvasResourceProvider::canvasResourceChanged,this,[this](int,const QVariant &){d->sync(false);});
     connect(v->nodeManager(),&KisNodeManager::sigNodeActivated,this,[this](KisNodeSP){if(!d->editable())cancel();if(d->puck)d->puck->setEnabled(d->editable());});
     d->registered=w->registerOverlay("colour_puck",d->puck,QRect(252,64,108,108));d->puck->setEnabled(d->editable());d->sync();qApp->installEventFilter(this);
 }

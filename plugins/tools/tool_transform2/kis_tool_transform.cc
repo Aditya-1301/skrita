@@ -10,6 +10,8 @@
  */
 
 #include "kis_tool_transform.h"
+#include "QuickTransformPuck.h"
+#include <canvas/kis_coordinates_converter.h>
 
 
 #include <math.h>
@@ -354,6 +356,11 @@ void KisToolTransform::cursorOutlineUpdateRequested(const QPointF &imagePos)
 
 void KisToolTransform::beginActionImpl(KoPointerEvent *event, bool usePrimaryAction, KisTool::AlternateAction action)
 {
+    if (m_quickPuck) {
+        // Tap beside the artwork to move just the control out of the way.
+        if (usePrimaryAction) m_quickPuck->place(m_canvas->coordinatesConverter()->documentToWidget(event->point).toPoint());
+        return;
+    }
     if (!nodeEditable()) {
         event->ignore();
         return;
@@ -428,6 +435,7 @@ void KisToolTransform::endActionImpl(KoPointerEvent *event, bool usePrimaryActio
 
 QMenu* KisToolTransform::popupActionsMenu()
 {
+    if (m_quickPuck) return nullptr;
     if (m_contextMenu) {
         m_contextMenu->clear();
 
@@ -530,6 +538,7 @@ void KisToolTransform::mousePressEvent(KoPointerEvent *event)
 
 void KisToolTransform::mouseMoveEvent(KoPointerEvent *event)
 {
+    if (m_quickPuck) return;
     QPointF mousePos = m_canvas->coordinatesConverter()->documentToImage(event->point);
 
     cursorOutlineUpdateRequested(mousePos);
@@ -866,7 +875,8 @@ void KisToolTransform::activate(const QSet<KoShape*> &shapes)
         m_transaction = TransformTransactionProperties(QRectF(), &m_currentArgs, KisNodeList(), {});
     }
 
-    startStroke(toArgsMode(nextActivationTransformMode), false);
+    const bool quick = m_canvas->canvasWidget()->property("skritaQuickTransform").toBool();
+    startStroke(quick ? ToolTransformArgs::FREE_TRANSFORM : toArgsMode(nextActivationTransformMode), quick);
     nextActivationTransformMode = KisToolTransform::FreeTransformMode;
 }
 
@@ -1110,8 +1120,71 @@ void KisToolTransform::startStroke(ToolTransformArgs::TransformMode mode, bool f
     slotPreviewDeviceGenerated(0);
 }
 
+void KisToolTransform::showQuickPuck()
+{
+    closeQuickPuck();
+    auto *puck = new QuickTransformPuck(m_canvas->canvasWidget());
+    m_quickPuck = puck;
+    m_freeStrategy->setProperty("skritaQuickTransform", true);
+    // Rebase each gesture on the live transaction, including any local undo.
+    struct Start {
+        QPointF center;
+        double x, y, rotation;
+        QTransform toImage;
+    };
+    auto start = std::make_shared<Start>();
+    puck->begin = [this, start] {
+        *start = {m_currentArgs.transformedCenter(), m_currentArgs.scaleX(), m_currentArgs.scaleY(),
+                  m_currentArgs.aZ(), m_canvas->coordinatesConverter()->imageToWidgetTransform().inverted()};
+    };
+    puck->change = [this, start](QuickTransformPuck::Zone zone, QPointF delta, double angle, bool release) {
+        QString label;
+        if (zone == QuickTransformPuck::Move) {
+            m_currentArgs.setTransformedCenter(start->center + (start->toImage.map(delta) - start->toImage.map(QPointF())));
+        } else if (zone == QuickTransformPuck::Rotate) {
+            const double radians = start->rotation + (start->toImage.determinant() < 0 ? -angle : angle);
+            m_currentArgs.setAZ(radians);
+            label = i18n("%1°", qRound(kisRadiansToDegrees(radians)) % 360);
+        } else {
+            const bool uniform = zone == QuickTransformPuck::Scale;
+            const double dx = uniform ? -delta.y() : delta.x();
+            const double sx = qBound(0.01, start->x * std::exp2(dx / 120.), 16.);
+            const double sy = qBound(0.01, start->y * std::exp2(-delta.y() / 120.), 16.);
+            m_currentArgs.setScaleX(sx);
+            m_currentArgs.setScaleY(sy);
+            label = i18n("%1%", qRound(sx * 100));
+            if (!uniform) label += QLatin1Char('\n') + i18n("%1%", qRound(sy * 100));
+        }
+        slotUiChangedConfig(true);
+        if (release) {
+            commitChanges();
+            updateOptionWidget();
+        }
+        return label;
+    };
+    puck->finish = [this](bool apply) {
+        if (apply) endStroke();
+        else cancelStroke();
+        if (m_canvas) m_canvas->viewManager()->toolManager()->switchToolRequested("KritaShape/KisToolBrush");
+    };
+    puck->place(m_canvas->coordinatesConverter()->imageToWidget(m_currentArgs.transformedCenter()).toPoint());
+    puck->show();
+    puck->raise();
+    useCursor(Qt::ArrowCursor);
+}
+
+void KisToolTransform::closeQuickPuck()
+{
+    if (!m_quickPuck) return;
+    m_freeStrategy->setProperty("skritaQuickTransform", false);
+    m_quickPuck->hide();
+    m_quickPuck->deleteLater();
+    m_quickPuck.clear();
+}
+
 void KisToolTransform::endStroke()
 {
+    closeQuickPuck();
     if (!m_strokeId) return;
 
     if (m_currentlyUsingOverlayPreviewStyle &&
@@ -1167,6 +1240,11 @@ void KisToolTransform::slotTransactionGenerated(TransformTransactionProperties t
 
     initGuiAfterTransformMode();
 
+    if (m_currentArgs.mode() == ToolTransformArgs::FREE_TRANSFORM &&
+        m_canvas->canvasWidget()->property("skritaQuickTransform").toBool()) {
+        showQuickPuck();
+    }
+
     if (m_transaction.hasInvisibleNodes()) {
         KisCanvas2 *kisCanvas = dynamic_cast<KisCanvas2*>(canvas());
         KIS_ASSERT(kisCanvas);
@@ -1198,6 +1276,7 @@ void KisToolTransform::slotPreviewDeviceGenerated(KisPaintDeviceSP device)
 
 void KisToolTransform::cancelStroke()
 {
+    closeQuickPuck();
     if (!m_strokeId) return;
 
     if (m_asyncUpdateHelper.isActive()) {

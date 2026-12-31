@@ -8,6 +8,8 @@
 #include <QDialog>
 #include <QDialogButtonBox>
 #include <QLabel>
+#include <QFileInfo>
+#include <QMdiSubWindow>
 #include <QMenu>
 #include <QPointer>
 #include <QPushButton>
@@ -18,6 +20,8 @@
 #include <klocalizedstring.h>
 #include <KisDocument.h>
 #include <KisViewManager.h>
+#include <KisView.h>
+#include <KisMainWindow.h>
 #include <KisImageBarrierLock.h>
 #include <kis_config.h>
 #include <kis_config_notifier.h>
@@ -56,6 +60,117 @@ inline void initializeRecoveryInterval()
     if (!config.hasKey("AutoSaveInterval") && !config.isEntryImmutable("AutoSaveInterval")) {
         setRecoveryInterval(30);
     }
+}
+
+// Recovery and a user-saved drawing are separate states. Never infer that a
+// document is saved from a recovery completion, and never change native dirty state.
+inline QString documentTitle(const KisDocument *document)
+{
+    if (!document) return i18n("No document");
+    QString title = document->path().isEmpty() ? i18n("Untitled — Unsaved") : QFileInfo(document->path()).fileName();
+    if (!document->path().isEmpty() && document->isModified()) title += i18n(" — Modified");
+    if (document->isRecovered()) title += i18n(" — Recovered");
+    if (!document->isReadWrite()) title += i18n(" — Read-only");
+    return title;
+}
+
+inline QString documentToolTip(KisDocument *document)
+{
+    if (!document) return i18n("Create or open a drawing.");
+    QString text = documentTitle(document);
+    if (!document->path().isEmpty()) text += QLatin1Char('\n') + document->path();
+    text += QLatin1Char('\n') + (document->path().isEmpty()
+        ? i18n("Use Save As to keep your drawing in a file.")
+        : document->isModified() ? i18n("Use Save to keep changes in your file.") : i18n("No unsaved changes."));
+    const int seconds = KisConfig(true).autoSaveInterval();
+    text += QLatin1Char('\n') + (seconds > 0 && document->isReadWrite() && document->isAutoSaveActive()
+        ? i18n("Recovery copies every %1 s when possible. Recovery does not replace Save.", seconds)
+        : i18n("Timed recovery copies are off."));
+    if (document->isRecovered()) text += QLatin1Char('\n') + i18n("Recovered drawing: save it to keep the recovered changes.");
+    const QString recovery = document->property("skrita_recovery_feedback").toString();
+    if (!recovery.isEmpty()) text += QLatin1Char('\n') + recovery;
+    return text;
+}
+
+// Match only the native localized routine messages. The document's signal has
+// no job/category argument; isAutosaving() refers to the export clone, not this
+// document. Unknown messages and every error must still use the native presenter.
+inline bool routineRecoveryMessage(const QString &text)
+{
+    const QString marker = QStringLiteral("SKRITA_RECOVERY_PATH_TOKEN");
+    const auto matches = [&text, &marker](const QString &pattern) {
+        const int pos = pattern.indexOf(marker);
+        return pos >= 0 && text.size() >= pattern.size() - marker.size() &&
+            text.startsWith(pattern.left(pos)) && text.endsWith(pattern.mid(pos + marker.size()));
+    };
+    return matches(i18n("Autosaving... %1", marker)) ||
+           matches(i18n("Finished autosaving %1", marker)) ||
+           text == i18n("Autosaving postponed: document is busy...");
+}
+
+class ViewPresentation : public QObject {
+public:
+    explicit ViewPresentation(KisView *view) : QObject(view), m_view(view)
+    {
+        setObjectName(QStringLiteral("skrita_document_presentation"));
+        KisDocument *document = view->document();
+        // Replace exactly the native presentation edge, never all signal receivers.
+        QObject::disconnect(document, SIGNAL(statusBarMessage(QString,int)),
+                            view, SLOT(slotSavingStatusMessage(QString,int)));
+        connect(document, &KisDocument::statusBarMessage, this, [this](const QString &text, int timeout) {
+            if (!isSkritaView() || !routineRecoveryMessage(text)) {
+                m_view->slotSavingStatusMessage(text, timeout);
+            }
+        });
+        connect(document, &KisDocument::sigCompleteBackgroundSaving, this,
+                [this, document](const KritaUtils::ExportFileJob &job, KisImportExportErrorCode status,
+                                 const QString &, const QString &) {
+            if (!(job.flags & KritaUtils::SaveInAutosaveMode)) return;
+            document->setProperty("skrita_recovery_feedback", status.isOk()
+                ? i18n("A recovery copy completed. Newer edits may still be pending.")
+                : i18n("The last recovery copy failed. Save your drawing."));
+            updateTitle();
+        });
+        connect(document, &KisDocument::modified, this, [this] { updateTitle(); });
+        connect(document, &KisDocument::sigPathChanged, this, [this] { updateTitle(); });
+        connect(document, &KisDocument::sigReadWriteChanged, this, [this] { updateTitle(); });
+        connect(document, &KisDocument::sigRecoveredChanged, this, [this] { updateTitle(); });
+        connect(document, &KisDocument::sigSavingFinished, this, [this, document] {
+            document->setProperty("skrita_recovery_feedback", QVariant());
+            updateTitle();
+        });
+        connect(KisConfigNotifier::instance(), &KisConfigNotifier::configChanged, this, [this] { updateTitle(); });
+        // Memory-statistic and native path handlers can replace the view title.
+        connect(view, &QWidget::windowTitleChanged, this, [this] { updateTitle(); });
+        updateTitle();
+    }
+
+private:
+    bool isSkritaView() const
+    {
+        return m_view->mainWindow() && m_view->mainWindow()->property("skrita_document_presentation").toBool();
+    }
+
+    void updateTitle()
+    {
+        if (!isSkritaView()) return;
+        const QString title = documentTitle(m_view->document());
+        if (m_view->windowTitle() != title) m_view->setWindowTitle(title);
+        // Keep native QWidget modified flags for close/save safety; the explicit
+        // text above replaces Qt's ambiguous [*] placeholder only in presentation.
+        if (auto subWindow = qobject_cast<QMdiSubWindow *>(m_view->parentWidget())) {
+            if (subWindow->windowTitle() != title) subWindow->setWindowTitle(title);
+        }
+    }
+
+    KisView *m_view;
+};
+
+inline void installViewPresentation(KisView *view)
+{
+    if (!view || !view->document() ||
+        view->findChild<QObject *>(QStringLiteral("skrita_document_presentation"), Qt::FindDirectChildrenOnly)) return;
+    new ViewPresentation(view);
 }
 
 inline QString paintLayerProblem(KisNodeSP node)

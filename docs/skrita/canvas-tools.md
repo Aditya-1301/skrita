@@ -49,42 +49,28 @@ using Krita's native guide mechanics. Radial/free symmetry, rotated symmetry
 axes, stop-strokes-at-center and double-tap-to-center are not added; centering
 is an explicit menu command.
 
-## Lasso and Transform
+## Quick Transform
 
-The labeled split buttons activate real Krita tools and open a local, nonmodal
-options panel. Their check states follow the active native tool, including tool
-changes made elsewhere. The panel stays available while drawing or dragging
-transform handles on the canvas. Selecting an already active Transform does
-not restart or commit its in-progress transformation.
+The three adjacent icons follow [Sketchbook desktop Quick Transform](https://help.sketchbook.com/docs/transforms).
+Rectangle and Lasso bring up the puck as soon as you finish drawing a pixel
+selection. The four arrows open it immediately for the selected area, or for
+the active layer if nothing is selected. Hold Lasso to access the additional
+selection shapes or Deselect.
 
-The Lasso menu provides freehand, polygon, rectangle and ellipse selection tools;
-each opens its actual selection options (replace/add/subtract/intersect, pixel
-or vector mode where supported, antialiasing and edge adjustments). It also
-exposes native Deselect, Reselect, Select All, Invert, Show Selection, Cut, Copy,
-Paste, and Copy/Cut Selection to New Layer. Native enabled and checked states
-are retained, so commands requiring a selection become unavailable naturally.
+| Target | Gesture |
+| --- | --- |
+| Outer ring | Drag the artwork in any direction |
+| Curved arrow | Rotate around the center of the selected content |
+| Center squares | Drag up to enlarge or down to shrink proportionally |
+| Top wedge | Drag horizontally or vertically to stretch independently |
+| Canvas beside the puck | Tap to relocate the control without editing pixels |
+| Checkmark or Enter | Apply the transformation and return to drawing |
+| Escape | Cancel and return to drawing |
 
-The Transform menu provides the native transform and move tools, their actual
-options, and Deselect. Transform's native options include mode, position, scale,
-rotation, flip, interpolation and apply/reset controls as supported by Krita.
-With a selection it transforms the selected area; without one it targets the
-current layer according to the native tool's settings.
-
-The options panel temporarily borrows `KoToolBase::optionWidgets()` and restores
-their original layout positions using placeholders when closed. No copies or
-secondary tool instances are created, and native value/signal bindings remain
-intact. Closing the panel, hiding the Skrita toolbar, switching tools/documents,
-or destroying the controls releases the widgets. If a native host has already
-reclaimed or destroyed one, it is left with that host. The stock Tool Options
-docker and stock toolbars remain hidden; exiting Skrita can reuse their options.
-
-## Size and integration checks
-
-The group is 360 × 44 logical pixels. Narrow windows use a 312-pixel group, a thumbnail for the current preset, and shorter toolbar labels. Menus hold secondary commands. Own buttons, menus
-and panel controls use square corners; enabled tools and symmetry have visible
-checked states. The panel is bounded to the anchor screen's available geometry
-and scrolls its native options instead of expanding the toolbar. The parent
-toolbar must provide enough space for its other controls or its usual overflow.
+The canvas opts into a custom widget in the matching transform module.
+Preview, selection handling and undo use the same free-transform transaction.
+The workspace never reparents native tool-option widgets or opens a separate
+options window. Build and install both modules as described in [launcher.md](launcher.md).
 
 The real-Krita GUI probe is `devtools/skrita/test-canvas-tools.py`. Prepare its profile without launching:
 
@@ -95,8 +81,8 @@ python3 devtools/skrita/test-canvas-tools.py --prepare /tmp/skrita-canvas-probe
 Launch the integrated installed build separately with the environment values
 printed by the command (and an outer timeout), then inspect `checks.json` in
 that directory. The probe checks a panned fixed-center flip, rotated round trip,
-pixel preservation, guide action state, the identity/restoration of actual
-native option widgets, and Deselect/Reselect. It does not replace the pen and
+pixel preservation, guide action state, real rectangle and lasso gestures,
+puck placement, moving pixels, cancellation, application and undo. It does not replace the pen and
 guide persistence acceptance checks below.
 
 Additional acceptance checks
@@ -107,10 +93,7 @@ Additional acceptance checks
 - Each symmetry axis and both together: dashed guides, mirrored brush marks,
   draggable unlocked handles, fixed locked guides, hide/show, recenter, and KRA
   save/reopen with states and positions retained.
-- Lasso creation and replace/add/subtract/intersect; Deselect/Reselect/Invert;
-  transform selected content and an entire layer; native Apply/Reset/Cancel.
-- Reopen options after close and tool/view switches; exit/reenter Skrita;
-  ensure stock options still work and no native option widgets are deleted.
-- 800x600 and mixed DPI, keyboard access, long translations, narrow toolbar
-  overflow, touch and pen interactions. These are runtime acceptance gates,
-  not claims established by source inspection.
+- Check a rotated and mirrored view, mixed DPI, mouse and stylus input. Verify
+  the blue highlight follows each region and that no options panel opens.
+- Check a small selection near a palette. Tap another canvas location and
+  verify the puck follows without changing the selected pixels.

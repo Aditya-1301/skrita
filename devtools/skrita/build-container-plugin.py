@@ -27,3 +27,20 @@ with concurrent.futures.ThreadPoolExecutor(int(os.environ['SKRITA_JOBS'])) as po
     list(pool.map(run, steps[2:-1]))
 run(steps[-1])
 shutil.copy2(Path('bin/kritaskrita.so'), '/out/kritaskrita.so')
+
+# Build the matching transform module, including its static archive. Preserve
+# Ninja's command order across code generation, compilation and link steps.
+commands = subprocess.check_output(['ninja', '-t', 'commands', 'kritatooltransform'], text=True)
+steps = [line for line in commands.splitlines() if 'plugins/tools/tool_transform2/' in line]
+if not steps or ' -o bin/kritatooltransform.so ' not in steps[-1]:
+    raise SystemExit('Unexpected transform build graph. Use a full native build.')
+with concurrent.futures.ThreadPoolExecutor(int(os.environ['SKRITA_JOBS'])) as pool:
+    pending = []
+    for line in steps:
+        if ' -c ' in line:
+            pending.append(line)
+        else:
+            list(pool.map(run, pending))
+            pending.clear()
+            run(line)
+shutil.copy2(Path('bin/kritatooltransform.so'), '/out/kritatooltransform.so')

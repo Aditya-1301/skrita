@@ -16,7 +16,13 @@ semantics rather than relabeling it as Sketchbook's clipping mask.
 
 The regular page keeps native thumbnails, names, selection, nested groups/masks,
 the explicit hidden label and native internal move validation. Rows are 84 pixels
-high, with a 44-pixel preview generated from the native 48-pixel thumbnail cache.
+high. Paint layers use a 44-pixel preview from the native 48-pixel thumbnail
+cache. Groups instead have a tinted header, bold name, drawn open/closed folder,
+visible chevron and child count; they never masquerade as artwork thumbnails.
+Click the 48-pixel folder area to fold/unfold, or select its name and press Space.
+Folding only hides rows; the group's eye controls artwork visibility. Native
+collapsed metadata is updated, restored on binding, and retained through normal
+same-document updates.
 Each row has eye, padlock, alpha-inheritance, transparency-lock and colour-label
 controls. Checked controls have a highlighted square background; unsupported
 alpha controls are disabled. The eye has a slash when hidden. Tooltips name the
@@ -24,21 +30,29 @@ two different alpha operations without changing Krita's semantics.
 
 Add paint layer, **Delete layer** (a trash can) and duplicate stay in the compact
 button row. A labelled **New group** button sits in the header. The actions menu
-also provides New empty group, Group selected layer, Ungroup, raise, lower,
+also provides New empty group, Group selected layers, Ungroup, raise, lower,
 rename, visibility, merge and colour labels. Deletion remains enabled for the
 last layer: Krita's native safe-removal command creates an empty paint layer in
 the same undo operation. One Undo restores the removed final layer and removes
 that replacement. Missing documents, read-only documents and locked layers or
 parents disable trash with an explanatory tooltip and accessible description.
+Deleting a populated group requires a **Delete group and contents** confirmation;
+Cancel is the default and Escape action. The dialog suggests Ungroup to preserve
+artwork. After the dialog, the document identity and active node are validated
+again before removal. Ordinary layer/empty-group removal keeps the native safe
+last-layer replacement behavior.
 
 The colour dot opens the native label palette directly; the same choices appear
 under Colour label in both menus. Native label indices are stored on the node,
 so KRA persistence and the standard docker see the same labels. Label changes
-use the document's native command adapter and undo stack. This editor labels
-only the explicitly selected node; it does not silently relabel group children.
+use the document's native command adapter and undo stack. Following desktop
+Sketchbook, assigning a group label propagates to its descendant layers/groups
+in one undo step. A child's label can then be overridden independently. Reapplying
+the group's existing colour also brings differing descendants back to that colour.
 
-Right-clicking a row selects and activates that exact native node before opening
-its menu. Empty tree space opens nothing. The menu contains an editable opacity
+Right-clicking a row activates that exact native node before opening its menu.
+An already selected row preserves the tree's explicit multi-selection; clicking
+an unselected row selects it alone. Empty tree space opens nothing. The menu contains an editable opacity
 percentage and slider, checked property actions, rename, reordering, grouping,
 duplication, merge, trash and colour labels. Context opacity commits target the
 originally clicked node and validate the current document and active selection.
@@ -60,11 +74,12 @@ The advanced page supplies:
   composite operation's parent color space. Unsupported modes remain disabled.
 - Full-width, 44-pixel **Visible**, **Locked**, **Inherit alpha** and **Lock alpha**
   rows, reflecting only properties exposed by the native selected node.
-- **New group**, **Group selected layer**, **Ungroup**, context-named **Merge
+- **New group**, **Group selected layers**, **Ungroup**, context-named **Merge
   with layer below / Merge group**, **Duplicate layer** and **Delete layer**.
 
-Structural buttons follow their native action's enabled state, with additional
-checks for group/ungroup and merge applicability. Trash validates the native
+Paint, duplicate and merge buttons follow their native action's enabled state,
+with additional merge checks. Group creation/ungroup validate the document and
+native node graph directly, avoiding the hidden stock docker's action gates. Trash validates the native
 node directly and uses `KisNodeManager::removeSingleNode`: the `remove_layer`
 action is owned by the stock layer docker and can retain a disabled or detached
 canvas gate when that docker is hidden. Locked nodes disable opacity,
@@ -77,9 +92,57 @@ explicitly named and its tooltip explains native group rasterization.
 Opening Advanced never converts, flattens or replaces a layer. Grouping,
 reordering, duplication and properties preserve native node types. Only an
 explicit merge requests native merge behavior. There is no Flatten All command.
-This is a single-selection editor; structural commands set the native selection
-to the displayed active node so an unrelated prior native multi-selection is
-never used implicitly.
+The editor supports Shift ranges and Ctrl selection. **Group selected layers**
+uses only this tree's selected editable sibling layers/groups, preserves their
+stacking order, and adds an actual native `KisGroupLayer`. Cross-parent selections
+and masks are ineligible for this command. Ordinary property edits, duplicate,
+merge and deletion target the displayed active node; another docker's prior
+multi-selection is never used implicitly.
+
+### Desktop group interactions
+
+The reference is the desktop section and illustrated expanded group in
+[Sketchbook's official grouping guide](https://help.sketchbook.com/docs/grouping-layers),
+plus its [reordering guide](https://help.sketchbook.com/docs/reordering-layers).
+The mobile drill-in group editor is not used.
+
+- **New group** creates an empty native group, with Pass Through enabled. New
+  groups insert inside an open editable folder, above a folded folder, or above
+  the selected layer according to native insertion rules. **Group selected
+  layers** wraps the selected siblings in a new Pass Through folder. Each action
+  is one document undo step; the native node identities survive redo.
+- Drag the dotted handle at a row's upper right. A handle press retains an
+  existing multi-selection. Native drop targets are initialized from the drag's
+  MIME payload (`KisNodeModel::DropEnabled`), as in the stock layer docker. The
+  blue indicator marks insertion; drop onto a folder to move inside, including
+  folded folders, which open on drop. Drop between child rows to reorder within
+  the group; drop on an unindented/root boundary to move out. Mask moves are not
+  offered by these layer/group handles. Each drop and each explicit menu move
+  ends its own operation so a second move does not merge into the first Undo step.
+- Both menus provide **Move into group**, listing nested folders by path, and
+  **Move out of group**. Moving the final child out preserves its empty source
+  folder. Read-only documents, locked sources/parents/destinations, incompatible
+  child types, cross-document targets and ancestor cycles are rejected. Moving
+  a group into itself or its descendants is disabled.
+- The folder eye hides/shows the entire group using native container visibility,
+  preserving each child's individual visibility. Rename, opacity, lock, duplicate,
+  colour label, explicit merge and delete operate on the native group. **Pass
+  Through** in the menus switches between pass-through and isolated blending;
+  disable it to select a blend mode in Advanced.
+- **Ungroup** applies only to a selected folder: it moves all children out in
+  stacking order, then removes that empty folder, in one native undo operation.
+  It refuses incompatible/locked children instead of losing them. Moving one
+  child out uses the separate command and never implicitly deletes its parent.
+  Ungrouping an empty group uses the native safe-removal path, including the
+  last-layer replacement safeguard.
+
+Group/ungroup batches use `KisProcessingApplicator` with native layer add, move
+and remove commands on the document undo stack. Paired native
+`KeepNodesSelectedCommand` commands restore active/selected nodes across undo/redo;
+the tree mirrors native selection notifications. The remove command for Ungroup
+is constructed during redo only after the children have moved: its constructor
+snapshots a subtree, so constructing it earlier could delete moved artwork.
+An unexpected nonempty group is never removed by this command.
 
 The advanced page has its own scroll area, light palette and native blend-popup
 palette. It does not force horizontal scrolling at the shell's 240/260-pixel
@@ -105,9 +168,10 @@ restores its starting position.
 
 Opacity and blend mode use `KisNodeManager::setNodeOpacity` and
 `setNodeCompositeOp`. The four property rows use `trySetNodeProperties`, preserving
-the native property-command undo policy. Structural actions are
-`add_new_paint_layer`, `add_new_group_layer`, `create_quick_group`, `quick_ungroup`,
-`merge_layer` and `duplicatelayer`; deletion uses `removeSingleNode` rather than
+the native property-command undo policy. Paint/merge/duplicate actions are
+`add_new_paint_layer`, `merge_layer` and `duplicatelayer`; group creation and
+Ungroup use the native image-command batches described above. Context moves use
+`KisNodeManager::moveNodesDirect`; deletion uses `removeSingleNode` rather than
 the docker-owned `remove_layer` action. Rename and internal drops use
 the native node model. Undo/redo use Krita's existing stack.
 
@@ -267,5 +331,49 @@ groups and a transparency mask. The separate lifecycle fixture adds single-layer
 round-trip and file-argument coverage; other color spaces/node families remain
 unexercised. The native blend selector provides its existing
 categorized list; the compact page does not expose editing the contents of
-filter/vector/mask nodes, pass-through toggling or multi-selection.
+filter/vector/mask nodes. Pass-through toggling and multi-selection were added
+by the desktop-group work described above; the historical results do not verify
+those additions.
 These nodes remain native and are never automatically converted.
+
+
+## Independent production-build group probe
+
+`plugins/extensions/skrita/layers/tests/groups.py` exports `run()` and needs no
+instrumented library, ctypes, build helper or container launcher. Execute it from
+a disposable PyKrita callback in an already running **current production build**,
+preferably with a fresh private profile and no artwork open:
+
+```python
+import sys
+sys.path.insert(0, "/absolute/path/to/skrita/plugins/extensions/skrita/layers/tests")
+import groups
+groups.run("/tmp/skrita-groups-probe")
+```
+
+`run()` returns immediately. Do not wrap it in `qWait`, `processEvents`, an
+in-callback polling loop, or immediate application teardown. Continuations use
+`QTimer.singleShot` and return to Krita's outer event loop, including after the
+disposable view is added. Read `/tmp/skrita-groups-probe/result.json` once it
+appears, or supply `finished=lambda result: ...` to receive completion. The probe
+closes only its own disposable document, restores the prior document/workspace
+when possible, and leaves application shutdown to its caller. It never opens or
+saves artwork or directly writes profile files. Use a private profile because
+normal workspace actions may persist application UI preferences.
+
+Checks cover native empty/pass-through group creation, creation undo/redo,
+Shift grouping/order/identity/pixel preservation, pointer/keyboard folding,
+group visibility and undo, real row-context move alternatives, native drag
+enter/move/drop delivery under a real `QDrag`, folded-folder insertion and
+root-boundary removal, move undo, self/locked-target rejection, group colour
+propagation/undo, Pass Through/undo, ungroup/undo/redo and preservation of child
+pixels, populated-group deletion cancellation/default button, and explicit delete
+plus native undo. Folded/expanded palette captures accompany the JSON report.
+The drag test starts the actual dotted-handle drag and sends Qt drop events to
+the production view with its native MIME payload and active drag source;
+physical mouse/stylus/backend event delivery
+remains a manual gate.
+
+The Linux production plugin passed all 89 group checks on a virtual X11
+display. The probe supplies Qt pointer and drag events. Physical stylus
+delivery and the compositor still need a tablet session.

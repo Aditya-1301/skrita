@@ -4,29 +4,22 @@
 
 #include <QAction>
 #include <QByteArray>
-#include <QDialog>
-#include <QEvent>
-#include <QFrame>
-#include <QGuiApplication>
+#include <QTimer>
+#include <kis_selection_manager.h>
 #include <QHBoxLayout>
-#include <QHideEvent>
-#include <QLabel>
-#include <QLayout>
 #include <QMenu>
+#include <QPainter>
+#include <QPainterPath>
 #include <QPointer>
-#include <QScreen>
-#include <QScrollArea>
 #include <QSignalBlocker>
 #include <QToolBar>
 #include <QToolButton>
-#include <QVBoxLayout>
 #include <QVector>
 #include <functional>
 
 #include <kactioncollection.h>
 #include <klocalizedstring.h>
 #include <KoCanvasController.h>
-#include <KoToolBase.h>
 #include <KoToolManager.h>
 #include <KisViewManager.h>
 #include <kis_canvas2.h>
@@ -36,123 +29,6 @@
 
 namespace SkritaCanvasToolsDetail {
 
-// Borrow the real option widgets, retaining their signals and current values.
-// Restore the exact native layout slots on close, tool/view switch or teardown.
-// No duplicate tool instances, private tool APIs, or stock docker visibility.
-class NativeOptionsPanel final : public QDialog
-{
-public:
-    explicit NativeOptionsPanel(QWidget *parent)
-        : QDialog(parent, Qt::Tool | Qt::WindowTitleHint | Qt::WindowCloseButtonHint)
-    {
-        setObjectName(QStringLiteral("skrita_canvas_tool_options"));
-        setModal(false);
-        auto *layout = new QVBoxLayout(this);
-        auto *hint = new QLabel(i18n("Keep drawing on the canvas while adjusting these options."), this);
-        hint->setWordWrap(true);
-        layout->addWidget(hint);
-        auto *scroll = new QScrollArea(this);
-        scroll->setWidgetResizable(true);
-        scroll->setFrameShape(QFrame::NoFrame);
-        m_content = new QWidget(scroll);
-        m_layout = new QVBoxLayout(m_content);
-        m_layout->setContentsMargins(0, 0, 0, 0);
-        m_layout->setAlignment(Qt::AlignTop);
-        scroll->setWidget(m_content);
-        layout->addWidget(scroll);
-        setStyleSheet(QStringLiteral(
-            "QDialog#skrita_canvas_tool_options { border-radius: 0px; }"
-            "QDialog#skrita_canvas_tool_options QAbstractButton,"
-            "QDialog#skrita_canvas_tool_options QComboBox,"
-            "QDialog#skrita_canvas_tool_options QAbstractSpinBox,"
-            "QDialog#skrita_canvas_tool_options QLineEdit { border-radius: 0px; }"));
-    }
-
-    ~NativeOptionsPanel() override { releaseWidgets(); }
-
-    void showOptions(KoToolBase *tool, const QString &title, QWidget *anchor)
-    {
-        hide();
-        releaseWidgets();
-        if (!tool || !anchor) return;
-        for (const QPointer<QWidget> &widget : tool->optionWidgets()) {
-            if (!widget) continue;
-            Borrowed item;
-            item.widget = widget;
-            item.parent = widget->parentWidget();
-            item.wasHidden = widget->isHidden();
-            if (item.parent && item.parent->layout()) {
-                item.layout = item.parent->layout();
-                item.placeholder = new QWidget(item.parent);
-                // replaceWidget searches sub-layouts, including KoToolDocker's
-                // nested grid, and leaves its row/column/stretch unchanged.
-                if (auto *old = item.layout->replaceWidget(widget, item.placeholder)) {
-                    delete old;
-                    item.placeholder->hide();
-                } else {
-                    delete item.placeholder.data();
-                    item.placeholder = nullptr;
-                }
-            }
-            m_borrowed.append(item);
-            m_layout->addWidget(widget);
-            widget->show();
-        }
-        if (m_borrowed.isEmpty()) return;
-        setWindowTitle(title);
-        setAccessibleName(title);
-        QPoint pos = anchor->mapToGlobal(QPoint(0, anchor->height()));
-        if (auto *screen = QGuiApplication::screenAt(pos)) {
-            const QRect available = screen->availableGeometry();
-            resize(qMin(460, available.width()), qMin(560, available.height()));
-            pos.setX(qBound(available.left(), pos.x(), available.right() - width() + 1));
-            pos.setY(qBound(available.top(), pos.y(), available.bottom() - height() + 1));
-        }
-        move(pos);
-        show();
-        raise();
-    }
-
-protected:
-    void hideEvent(QHideEvent *event) override
-    {
-        releaseWidgets();
-        QDialog::hideEvent(event);
-    }
-
-private:
-    struct Borrowed {
-        QPointer<QWidget> widget;
-        QPointer<QWidget> parent;
-        QPointer<QWidget> placeholder;
-        QPointer<QLayout> layout;
-        bool wasHidden = true;
-    };
-
-    void releaseWidgets()
-    {
-        for (const auto &item : m_borrowed) {
-            // A native host may have reclaimed a widget during document close.
-            // Never move it back from that new owner or delete native widgets.
-            if (item.widget && item.widget->parentWidget() == m_content) {
-                m_layout->removeWidget(item.widget);
-                item.widget->hide();
-                item.widget->setParent(item.parent);
-                if (item.layout && item.placeholder) {
-                    delete item.layout->replaceWidget(item.placeholder, item.widget);
-                }
-                if (item.parent) item.widget->setVisible(!item.wasHidden);
-            }
-            delete item.placeholder.data();
-        }
-        m_borrowed.clear();
-    }
-
-    QWidget *m_content = nullptr;
-    QVBoxLayout *m_layout = nullptr;
-    QVector<Borrowed> m_borrowed;
-};
-
 class Controls final : public QWidget
 {
 public:
@@ -160,8 +36,7 @@ public:
         : QWidget(bar), m_view(view)
     {
         setObjectName(QStringLiteral("skrita_canvas_tools"));
-        // 76 + 98 + 78 + 102 + 3*2 = 360 DIP, independent of icon theme.
-        setFixedSize(360, 44);
+        setFixedSize(326, 44);
         auto *layout = new QHBoxLayout(this);
         layout->setContentsMargins(0, 0, 0, 0);
         layout->setSpacing(2);
@@ -172,7 +47,6 @@ public:
             "QWidget#skrita_canvas_tools QToolButton:disabled { color: #888888; }"
             "QWidget#skrita_canvas_tools QMenu { border-radius: 0px; }"
             "QWidget#skrita_canvas_tools QMenu::item { border-radius: 0px; min-height: 28px; padding: 4px 24px; }"));
-        m_options = new NativeOptionsPanel(bar->window());
 
         auto *flip = button(layout, i18n("Flip View"), 76);
         flip->setObjectName(QStringLiteral("skrita_flip_view_button"));
@@ -226,39 +100,42 @@ public:
             symmetry->setAccessibleName(active ? i18n("Drawing symmetry on") : i18n("Drawing symmetry off"));
         });
 
-        auto *lasso = button(layout, i18n("Lasso"), 78);
+        auto *rectangle = button(layout, i18n("Rectangle"), 48);
+        rectangle->setObjectName(QStringLiteral("skrita_rectangle_button"));
+        auto *lasso = button(layout, i18n("Lasso"), 48);
         lasso->setObjectName(QStringLiteral("skrita_lasso_button"));
-        lasso->setDefaultAction(toolAction("KisToolSelectOutline", i18n("Lasso"), lasso, true));
-        lasso->setPopupMode(QToolButton::MenuButtonPopup);
-        auto *selection = new QMenu(lasso);
-        lasso->setMenu(selection);
-        selection->addAction(toolAction("KisToolSelectOutline", i18n("Lasso options..."), lasso, true));
-        selection->addAction(toolAction("KisToolSelectPolygonal", i18n("Polygon selection..."), lasso, true));
-        selection->addAction(toolAction("KisToolSelectRectangular", i18n("Rectangle selection..."), lasso, true));
-        selection->addAction(toolAction("KisToolSelectElliptical", i18n("Ellipse selection..."), lasso, true));
-        selection->addSeparator();
-        for (const char *id : {"deselect", "reselect", "select_all", "invert_selection", "toggle_display_selection"}) {
-            if (auto *action = native(id)) selection->addAction(action);
-        }
-        selection->addSeparator();
-        for (const char *id : {"edit_cut", "edit_copy", "edit_paste", "copy_selection_to_new_layer", "cut_selection_to_new_layer"}) {
-            if (auto *action = native(id)) selection->addAction(action);
-        }
-
-        auto *transform = button(layout, i18n("Transform"), 102);
+        auto *transform = button(layout, i18n("Transform"), 48);
         transform->setObjectName(QStringLiteral("skrita_transform_button"));
-        transform->setDefaultAction(toolAction("KisToolTransform", i18n("Transform"), transform, true));
-        transform->setPopupMode(QToolButton::MenuButtonPopup);
-        auto *transforms = new QMenu(transform);
-        transform->setMenu(transforms);
-        transforms->addAction(toolAction("KisToolTransform", i18n("Transform options..."), transform, true));
-        transforms->addAction(toolAction("KisToolMove", i18n("Move tool options..."), transform, true));
-        transforms->addSeparator();
-        if (auto *action = native("deselect")) transforms->addAction(action);
+        auto *quick = toolAction("KisToolTransform", i18n("Transform"));
+        setQuickButton(rectangle, toolAction("KisToolSelectRectangular", i18n("Rectangle")), Rectangle);
+        setQuickButton(lasso, toolAction("KisToolSelectOutline", i18n("Lasso")), Lasso);
+        setQuickButton(transform, quick, Transform);
+
+        // Keep additional selection commands off the direct three-button path.
+        auto *selection = new QMenu(lasso);
+        selection->addAction(toolAction("KisToolSelectElliptical", i18n("Ellipse")));
+        selection->addAction(toolAction("KisToolSelectPolygonal", i18n("Polygon")));
+        if (auto *action = native("deselect")) selection->addAction(action);
+        lasso->setMenu(selection);
+        lasso->setPopupMode(QToolButton::DelayedPopup);
+
+        // Only selections initiated from this toolbar enter Quick Transform.
+        // Let the selection stroke finish before starting the transform stroke.
+        connect(view->selectionManager(), &KisSelectionManager::currentSelectionChanged,
+                this, [this, quick] {
+            if (m_selectionTool.isEmpty() || !ready()) return;
+            QTimer::singleShot(0, this, [this, quick] {
+                if (!ready() || m_selectionTool.isEmpty() ||
+                    m_view->toolManager()->activeToolId() != m_selectionTool ||
+                    !m_view->selectionManager()->havePixelsSelected() || !quick->isEnabled()) return;
+                m_selectionTool.clear();
+                quick->trigger();
+            });
+        });
 
         QObject::connect(view->toolManager(), &KoToolManager::aboutToChangeTool, this,
                          [this] {
-            if (m_options) m_options->hide();
+            m_selectionTool.clear();
             // A fresh document can have an active layer before the hidden
             // native docker has published a selection. Transform reads the
             // selection list directly, including when invoked by shortcut.
@@ -269,11 +146,11 @@ public:
                 manager->slotSetSelectedNodes(KisNodeList{node});
         });
         QObject::connect(view->toolManager(), &KoToolManager::toolOptionWidgetsChanged, this,
-                         [this] { if (m_options) m_options->hide(); sync(); });
+                         [this] { sync(); });
         QObject::connect(view->toolManager(), &KoToolManager::changedTool, this,
                          [this] { sync(); });
         QObject::connect(view, &KisViewManager::viewChanged, this, [this] {
-            if (m_options) m_options->hide();
+            m_selectionTool.clear();
             bindCanvas();
             sync();
         });
@@ -286,26 +163,16 @@ public:
 
     void setCompact(bool compact)
     {
-        // Keep split-button labels clear of their popup arrows on small screens.
         if (compact == m_compact) return;
         m_compact = compact;
         m_flipAction->setText(compact ? i18n("Flip") : i18n("Flip View"));
-        const QList<int> widths = compact ? QList<int>{48, 88, 72, 98} : QList<int>{76, 98, 78, 102};
-        int total = 6;
+        const QList<int> widths = compact ? QList<int>{48, 88, 44, 44, 44} : QList<int>{76, 98, 48, 48, 48};
+        int total = 2 * (m_buttons.size() - 1);
         for (int i = 0; i < m_buttons.size(); ++i) {
             m_buttons[i]->setFixedWidth(widths.at(i));
             total += widths.at(i);
         }
         setFixedWidth(total);
-    }
-
-    ~Controls() override { delete m_options.data(); }
-
-protected:
-    void hideEvent(QHideEvent *event) override
-    {
-        if (m_options) m_options->hide();
-        QWidget::hideEvent(event);
     }
 
 private:
@@ -363,36 +230,68 @@ private:
             i18n("Return this symmetry axis to the canvas center.")));
     }
 
-    QAction *toolAction(const char *id, const QString &text, QWidget *anchor, bool showOptions)
+    enum QuickIcon { Rectangle, Lasso, Transform };
+
+    static void setQuickButton(QToolButton *button, QAction *action, QuickIcon icon)
     {
-        const QString toolId = QByteArray(id) == "KisToolMove" ? QStringLiteral("KritaTransform/KisToolMove") : QString::fromLatin1(id);
-        QAction *source = m_view->actionCollection()->action(QStringLiteral("KritaShape/") + toolId);
-        if (!source) source = native(id);
-        const QPointer<QAction> safeSource(source);
+        QPixmap pixels(64, 64);
+        pixels.fill(Qt::transparent);
+        QPainter painter(&pixels);
+        painter.scale(2,2);
+        painter.setRenderHint(QPainter::Antialiasing);
+        const QColor ink("#484d51");
+        if (icon == Rectangle) {
+            painter.setPen(QPen(ink, 1.4, Qt::DashLine));
+            painter.drawRect(QRectF(2,4,21,17));
+        } else if (icon == Lasso) {
+            painter.setPen(QPen(ink, 1.6));
+            QPainterPath loop;
+            loop.moveTo(15,24);
+            loop.cubicTo(10,18,4,17,5,21);
+            loop.cubicTo(6,25,23,17,23,11);
+            loop.cubicTo(23,-2,0,4,2,13);
+            loop.cubicTo(3,17,6,18,11,19);
+            painter.drawPath(loop);
+        }
+        painter.translate(icon == Transform ? QPoint(16,16) : QPoint(22,22));
+        if (icon != Transform) painter.scale(.65,.65);
+        painter.setPen(QPen(ink, 2));
+        painter.setBrush(ink);
+        for (int i=0; i<4; ++i) {
+            painter.drawLine(0,0,0,-10);
+            painter.drawPolygon(QPolygon(QVector<QPoint>{QPoint(0,-13),QPoint(-3,-9),QPoint(3,-9)}));
+            painter.rotate(90);
+        }
+        painter.end();
+        action->setIcon(QIcon(pixels));
+        action->setToolTip(action->text() + QStringLiteral(" — ") + action->toolTip());
+        button->setDefaultAction(action);
+        button->setIconSize(QSize(28,28));
+        button->setToolButtonStyle(Qt::ToolButtonIconOnly);
+    }
+
+    QAction *toolAction(const char *id, const QString &text)
+    {
+        const QString toolId = QString::fromLatin1(id);
+        const QPointer<QAction> source(native(id));
+        const bool transform = toolId == QStringLiteral("KisToolTransform");
         auto *result = new QAction(text, this);
         result->setObjectName(QStringLiteral("skrita_canvas_tool_") + toolId);
         result->setCheckable(true);
-        result->setToolTip(toolId == QStringLiteral("KisToolTransform")
-            ? i18n("Transform the selection, or the current layer when nothing is selected. Options include mode, scale, rotation, apply and reset.")
-            : toolId == QStringLiteral("KritaTransform/KisToolMove")
-                ? i18n("Move layer content using Krita's native move tool and target options.")
-                : i18n("Select with this tool and open its options, including replace, add, subtract, intersect and selection edge settings."));
-        m_sync.append([this, safeSource, result, toolId] {
+        result->setToolTip(transform
+            ? i18n("Transform the selection or current layer. Drag the outer ring to move, the arc to rotate, the center to scale, or the top wedge to stretch.")
+            : i18n("Draw a selection to bring up the transform puck."));
+        m_sync.append([this, source, result, toolId] {
             const QSignalBlocker blocker(result);
-            result->setEnabled(ready() && safeSource && safeSource->isEnabled());
+            result->setEnabled(ready() && source && source->isEnabled());
             result->setChecked(ready() && m_view->toolManager()->activeToolId() == toolId);
         });
-        if (source) QObject::connect(source, &QAction::changed, this, [this] { sync(); });
-        QObject::connect(result, &QAction::triggered, this,
-                         [this, safeSource, toolId, anchor, showOptions] {
-            if (!ready() || !safeSource || !safeSource->isEnabled()) return;
-            // Re-selecting a live transform must not restart/commit its stroke.
-            if (m_view->toolManager()->activeToolId() != toolId) safeSource->trigger();
+        if (source) connect(source, &QAction::changed, this, [this] { sync(); });
+        connect(result, &QAction::triggered, this, [this, source, toolId, transform] {
+            if (!ready() || !source || !source->isEnabled()) return;
+            if (m_view->toolManager()->activeToolId() != toolId) source->trigger();
+            if (!transform) m_selectionTool = toolId;
             sync();
-            if (showOptions && m_options && m_view->toolManager()->activeToolId() == toolId) {
-                auto *tool = m_view->toolManager()->toolById(m_view->canvasBase(), toolId);
-                m_options->showOptions(tool, i18n("%1 options", safeSource->text().remove(QLatin1Char('&'))), anchor);
-            }
         });
         return result;
     }
@@ -400,6 +299,7 @@ private:
     void bindCanvas()
     {
         QObject::disconnect(m_mirrorConnection);
+        if (ready()) m_view->canvasBase()->canvasWidget()->setProperty("skritaQuickTransform", true);
         if (m_view && m_view->toolManager()->activeCanvasController()) {
             auto *controller = m_view->toolManager()->activeCanvasController();
             m_mirrorConnection = QObject::connect(controller->proxyObject,
@@ -415,7 +315,7 @@ private:
     }
 
     QPointer<KisViewManager> m_view;
-    QPointer<NativeOptionsPanel> m_options;
+    QString m_selectionTool;
     QList<QToolButton *> m_buttons;
     QAction *m_flipAction = nullptr;
     bool m_compact = false;

@@ -5,6 +5,7 @@
 #include <KisActionPlugin.h>
 #include <KConfigGroup>
 #include <QHash>
+#include <QList>
 #include <QPointer>
 #include <QRect>
 #include <QStringList>
@@ -52,6 +53,7 @@ private:
     void initialize();
     void enterWorkspace();
     void updateDocument();
+    void updateDocumentTitle();
     void queueWorkspaceRefresh();
     void refreshWorkspace();
     void raiseOverlays();
@@ -80,7 +82,7 @@ private:
     KisAction *m_reset = nullptr;
     QHash<QString, Overlay> m_overlays;
     QStringList m_overlayOrder;
-    QMetaObject::Connection m_modifiedConnection;
+    QList<QMetaObject::Connection> m_titleConnections;
     QString m_normalKey;
     KConfigGroup m_nativeConfigGroup;
     QByteArray m_normalState;

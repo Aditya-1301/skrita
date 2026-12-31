@@ -6,6 +6,7 @@ plugin_target=/opt/skrita/lib/x86_64-linux-gnu/kritaplugins/kritaskrita.so
 profile=${SKRITA_PROFILE:-"${XDG_DATA_HOME:-$HOME/.local/share}/skrita-container/profile"}
 artwork=${SKRITA_ARTWORK:-"${XDG_DATA_HOME:-$HOME/.local/share}/skrita-container/artwork"}
 plugin=${SKRITA_PLUGIN:-"$repo/devtools/skrita/local/kritaskrita.so"}
+transform_plugin=${SKRITA_TRANSFORM_PLUGIN:-"${plugin%/*}/kritatooltransform.so"}
 ui_library=${SKRITA_UI_LIBRARY:-"$repo/devtools/skrita/local/libkritaui.so.20.0.0"}
 fail() { printf 'Skrita: %s\n' "$*" >&2; exit 2; }
 command -v podman >/dev/null || fail 'podman is required'
@@ -42,6 +43,9 @@ cmd=(podman run --rm --network none --security-opt label=disable --userns=keep-i
     --volume "$xauth:/run/skrita-Xauthority:ro" --volume /tmp/.X11-unix:/tmp/.X11-unix:ro
     --volume "$repo/devtools/skrita/launch.sh:/run/skrita-launch.sh:ro")
 cmd+=(--volume "$plugin:$plugin_target:ro")
+[[ $transform_plugin = /* && $transform_plugin != *:* && $transform_plugin != *$'\n'* && -f $transform_plugin && -r $transform_plugin ]] ||
+    fail 'Rebuild the Skrita plugins together or set SKRITA_TRANSFORM_PLUGIN to the matching transform module'
+cmd+=(--volume "$transform_plugin:${plugin_target%/*}/kritatooltransform.so:ro")
 if [[ -n ${SKRITA_UI_LIBRARY:-} || -e $ui_library ]]; then
     [[ $ui_library = /* && $ui_library != *:* && $ui_library != *$'\n'* && -f $ui_library && -r $ui_library ]] ||
         fail 'SKRITA_UI_LIBRARY must point to a readable, matching native library'

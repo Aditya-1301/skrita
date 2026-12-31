@@ -44,10 +44,12 @@ if __name__ == '__main__':
 elif os.environ.get('SKRITA_CANVAS_TEST_OUTPUT'):
     import hashlib
     import traceback
-    from krita import Krita, Extension, Selection
+    from krita import Krita, Extension
     from PyQt5.QtCore import QCoreApplication, QEvent, QPointF, QTimer
-    from PyQt5.QtWidgets import QAction, QApplication, QDialog, QToolButton, QWidget
-    from PyQt5 import sip
+    from PyQt5.QtWidgets import QAction, QApplication, QDialog, QLineEdit, QPushButton, QToolButton, QWidget
+    from PyQt5.QtTest import QTest
+    from PyQt5.QtGui import QMouseEvent
+    from PyQt5.QtCore import Qt, QPoint
 
     output = Path(os.environ['SKRITA_CANVAS_TEST_OUTPUT'])
     checks = []
@@ -98,6 +100,12 @@ elif os.environ.get('SKRITA_CANVAS_TEST_OUTPUT'):
         def run(self, app, window, group):
             try:
                 host = window.qwindow()
+                # Xvfb has no window manager to assign focus on show.
+                host.activateWindow()
+                QApplication.setActiveWindow(host)
+                host.resize(1440, 900)
+                app.action("skrita_reset_layout").trigger()
+                QTest.qWait(200)
 
                 def action(name):
                     result = host.findChild(QAction, name) or app.action(name)
@@ -105,17 +113,48 @@ elif os.environ.get('SKRITA_CANVAS_TEST_OUTPUT'):
                     return result
 
                 doc = app.createDocument(256, 192, 'Canvas tools probe', 'RGBA', 'U8', '', 120.0)
-                # Exercise the transform on actual selected content.
-                doc.rootNode().childNodes()[0].setPixelData(bytes([10, 20, 80, 255]) * 40 * 40, 20, 20, 40, 40)
+                # The default Background has an opaque default pixel. Clearing
+                # a finite rectangle on it leaves the document bounds in its
+                # extent. Use a transparent paint node for geometric assertions.
+                ink = doc.createNode('Ink', 'paintlayer')
+                doc.rootNode().addChildNode(ink, None)
+                ink.setPixelData(bytes([10, 20, 80, 255]) * 40 * 40, 20, 20, 40, 40)
                 doc.refreshProjection()
                 doc.waitForDone()
                 window.addView(doc)
                 # Finish deferred node activation before dispatching tool actions.
-                check(doc.activeNode() is not None, "fixture paint layer activated")
+                doc.setActiveNode(ink)
+                QTest.qWait(350)
+                check(doc.activeNode().uniqueId() == ink.uniqueId() and ink.bounds().width() == 40,
+                      "fixture paint layer activated with known bounds")
                 pump()
                 check(group.width() <= 370 and group.height() == 44, 'toolbar size budget')
                 check(group.isEnabled(), 'controls enabled with document')
-                canvas = window.activeView().canvas()
+                view = window.activeView()
+                canvas = view.canvas()
+                brush = host.findChild(QWidget, 'skrita_overlay_brush_puck')
+                view.setPaintingOpacity(1.0)
+                start, size = brush.pos(), view.brushSize()
+                QTest.mousePress(brush, Qt.LeftButton, Qt.NoModifier, QPoint(54, 80))
+                QTest.mouseRelease(brush, Qt.LeftButton, Qt.NoModifier, QPoint(54, 160))
+                QTest.qWait(150)
+                check(abs(view.paintingOpacity() - .6) < .01 and brush.pos() == start
+                      and view.brushSize() == size and ink.opacity() == 255,
+                      'dragging opacity changes only brush opacity')
+                view.setPaintingOpacity(1.0)
+                colour = host.findChild(QWidget, 'skrita_overlay_colour_puck')
+                colour.findChild(QPushButton).click()
+                entry = host.findChild(QWidget, 'skrita_colour_selector').findChild(QLineEdit)
+                entry.setFocus()
+                entry.setText('#ed2200')
+                canvas.setZoomLevel(1.1)
+                QTest.qWait(200)
+                check(entry.text() == '#ed2200', 'zoom preserves pending foreground entry')
+                QTest.keyClick(entry, Qt.Key_Return)
+                QTest.qWait(150)
+                foreground = view.foregroundColor() if hasattr(view, 'foregroundColor') else view.foreGroundColor()
+                check(abs(foreground.components()[2] - 237/255) < .01, 'Return applies the chosen foreground')
+
                 flip = action('skrita_flip_view')
                 digest = hashlib.sha256(bytes(doc.pixelData(0, 0, 256, 192))).hexdigest()
                 canvas.setRotation(0)
@@ -171,45 +210,140 @@ elif os.environ.get('SKRITA_CANVAS_TEST_OUTPUT'):
                     check(show.isChecked() != action(prefix + '-hideDecorations').isChecked(), 'show/hide inversion: ' + prefix)
                     action('skrita_canvas_' + prefix + '-moveToCenter').trigger()
 
+                for name in ['hmirror_action', 'vmirror_action']:
+                    if action(name).isChecked():
+                        action(name).trigger()
+                if canvas.mirror():
+                    flip.trigger()
+                canvas.setRotation(0)
+                canvas.setZoomLevel(2.0)
+                canvas.setPreferredCenter(QPointF(128, 96))
+                QTest.qWait(300)
+                surface = next(w for w in host.findChildren(QWidget) if w.isVisible()
+                               and w.metaObject().className() in ('KisQPainterCanvas', 'KisOpenGLCanvas2'))
                 lasso = group.findChild(QToolButton, 'skrita_lasso_button')
-                lasso.click()
-                pump()
-                panel = host.findChild(QDialog, 'skrita_canvas_tool_options')
-                options = panel.findChild(QWidget, 'KisToolSelectOutlineoption widget')
-                check(panel.isVisible() and lasso.isChecked() and options is not None,
-                      'lasso opens actual native options')
-                panel.close()
-                pump()
-                check(not sip.isdeleted(options) and not panel.isAncestorOf(options), 'closing restores live native options')
-                lasso.click()
-                pump()
-                check(panel.isAncestorOf(options), 'reopening reuses same native option widget')
-                selection = Selection()
-                selection.select(20, 20, 40, 40, 255)
-                doc.setSelection(selection)
+                transform = group.findChild(QToolButton, 'skrita_transform_button')
+
+                def puck():
+                    return next((w for w in host.findChildren(QWidget, 'skrita_transform_puck') if w.isVisible()), None)
+
+                def draw(target, points):
+                    QTest.mousePress(target, Qt.LeftButton, Qt.NoModifier, points[0])
+                    for pt in points[1:]:
+                        QApplication.sendEvent(target, QMouseEvent(
+                            QEvent.MouseMove, QPointF(pt), QPointF(target.mapToGlobal(pt)),
+                            Qt.NoButton, Qt.LeftButton, Qt.NoModifier))
+                        # Selection tools coalesce moves within a display tick.
+                        QTest.qWait(35)
+                    QTest.mouseRelease(target, Qt.LeftButton, Qt.NoModifier, points[-1])
+                    QTest.qWait(250)
+
+                def select(rectangle):
+                    if rectangle:
+                        group.findChild(QToolButton, 'skrita_rectangle_button').click()
+                    else:
+                        lasso.click()
+                    QTest.qWait(250)
+                    check(host.findChild(QDialog, 'skrita_canvas_tool_options') is None, 'no tool options dialog')
+                    check(puck() is None, 'selection waits for an outline')
+                    view = window.activeView()
+                    def pt(x, y):
+                        return view.flakeToCanvasTransform().map(
+                            view.flakeToImageTransform().inverted()[0].map(QPointF(x, y))).toPoint()
+                    # Deliver Enter before the first press after a captured
+                    # gesture on a palette. sendEvent alone bypasses it.
+                    QApplication.setActiveWindow(host)
+                    surface.setFocus(Qt.MouseFocusReason)
+                    QTest.mouseMove(lasso, lasso.rect().center(), 40)
+                    QTest.mouseMove(surface, pt(10,10), 40)
+                    QTest.qWait(120)
+                    draw(surface, [pt(10, 10), pt(70, 70)] if rectangle else [
+                        pt(10, 10), pt(70, 10), pt(70, 70), pt(10, 70), pt(10, 10)])
+                    for _ in range(40):
+                        QTest.qWait(75)
+                        if puck() is not None:
+                            break
+                    if doc.selection() is None and os.environ.get('SKRITA_CAPTURE_PUCK'):
+                        host.grab().save(str(output / 'selection-failed.png'))
+                        print("Selection state", lasso.isChecked(), pt(10,10), pt(70,70),
+                              surface.hasFocus(), QWidget.mouseGrabber(), flush=True)
+                    check(doc.selection() is not None, 'real selection on canvas')
+                    check(transform.isChecked() and puck() is not None,
+                          ('rectangle' if rectangle else 'lasso') + ' opens Quick Transform')
+                    return puck()
+
+                control = select(False)
+                if os.environ.get('SKRITA_CAPTURE_PUCK'):
+                    host.grab().save(str(output / 'transform.png'))
+                for name in ('layers', 'favourites', 'brush_puck', 'colour_puck'):
+                    overlay = host.findChild(QWidget, 'skrita_overlay_' + name)
+                    if overlay and overlay.isVisible():
+                        check(not overlay.rect().contains(overlay.mapFromGlobal(control.mapToGlobal(QPoint(147,18)))),
+                              'checkmark clear of ' + name)
+                # A canvas tap relocates just the puck, keeping small artwork visible.
+                QTest.mouseClick(surface, Qt.LeftButton, Qt.NoModifier, surface.rect().center())
+                QTest.qWait(100)
+                check((control.geometry().center() - surface.rect().center()).manhattanLength() < 6,
+                      'reposition puck independently')
+                for start, end in [((82,82),(82,22)), ((82,36),(132,36)), ((82,130),(34,82))]:
+                    draw(control, [QPoint(*start), QPoint(*end)])
+                    check(puck() is control, 'scale, stretch and rotate share one transaction')
+                QTest.keyClick(surface, Qt.Key_Escape)
+                QTest.qWait(400)
                 doc.waitForDone()
-                pump()
+                check(puck() is None, 'Escape closes the puck')
+                check(not transform.isChecked(), 'Escape returns to drawing')
+                check(hashlib.sha256(bytes(doc.pixelData(0, 0, 256, 192))).hexdigest() == digest,
+                      'cancel restores pixels')
                 action('deselect').trigger()
                 doc.waitForDone()
-                check(doc.selection() is None, 'native deselect clears selection')
-                action('reselect').trigger()
+                QTest.qWait(300)
+                control = select(True)
+                start = QPoint(153, 82)
+                QTest.mousePress(control, Qt.LeftButton, Qt.NoModifier, start)
+                QTest.mouseRelease(control, Qt.LeftButton, Qt.NoModifier, start + QPoint(120, 0))
+                QTest.qWait(350)
+                if os.environ.get('SKRITA_CAPTURE_PUCK'):
+                    host.grab().save(str(output / 'move.png'))
+                QTest.mouseClick(control, Qt.LeftButton, Qt.NoModifier, QPoint(147, 18))
+                QTest.qWait(500)
                 doc.waitForDone()
-                check(doc.selection() is not None, 'native reselect restores selection')
-                transform = group.findChild(QToolButton, 'skrita_transform_button')
+                check(puck() is None and not transform.isChecked(), 'checkmark applies and exits')
+                def pixel(x, y):
+                    return bytes(doc.activeNode().pixelData(x, y, 1, 1))
+                check(pixel(40,40)[3] == 0 and pixel(100,40) == bytes([10, 20, 80, 255]),
+                      'move changes actual pixels')
+                action('edit_undo').trigger()
+                doc.waitForDone()
+                QTest.qWait(400)
+                check(hashlib.sha256(bytes(doc.pixelData(0, 0, 256, 192))).hexdigest() == digest,
+                      'undo restores original pixels')
+                action('deselect').trigger()
+                doc.waitForDone()
+                QTest.qWait(250)
                 transform.click()
-                check(any(n.uniqueId() == doc.activeNode().uniqueId() for n in window.activeView().selectedNodes()),
-                      "transform targets the active paint layer")
-                pump()
-                check(transform.isChecked() and not lasso.isChecked() and panel.isVisible(), 'transform tool and options')
-                check(not sip.isdeleted(options) and not panel.isAncestorOf(options), 'tool switch restores lasso widget')
-                native_transform = panel.findChild(QWidget, 'KisToolTransform option widget')
-                check(native_transform is not None, 'native transform options are present')
-                action('KritaShape/KisToolBrush').trigger()
-                pump()
-                check(not panel.isVisible() and not transform.isChecked(), 'native tool switch closes panel')
-                group.hide()
-                pump()
-                check(not panel.isVisible(), 'workspace hide closes options')
+                QTest.qWait(700)
+                check(puck() is not None, 'whole-layer Quick Transform')
+                draw(puck(), [QPoint(82,82), QPoint(82,-38)])
+                QTest.keyClick(surface, Qt.Key_Return)
+                QTest.qWait(500)
+                doc.waitForDone()
+                check(puck() is None and abs(ink.bounds().width()-80) <= 3 and abs(ink.bounds().height()-80) <= 3, 'Enter applies 200% scale')
+                action('edit_undo').trigger()
+                doc.waitForDone()
+                QTest.qWait(300)
+                transform.click()
+                QTest.qWait(600)
+                draw(puck(), [QPoint(82,36), QPoint(202,36)])
+                draw(puck(), [QPoint(82,130), QPoint(34,82)])
+                QTest.keyClick(surface, Qt.Key_Return)
+                QTest.qWait(500)
+                doc.waitForDone()
+                bounds = ink.bounds()
+                if os.environ.get('SKRITA_CAPTURE_PUCK'):
+                    host.grab().save(str(output / 'rotated.png'))
+                check(abs(bounds.width()-40) <= 3 and abs(bounds.height()-80) <= 3,
+                      'horizontal stretch followed by a quarter turn doubles height')
                 doc.setModified(False)
                 doc.close()
                 pump()

@@ -43,6 +43,7 @@
 
 #include "strokes/inplace_transform_stroke_strategy.h"
 
+class QuickTransformPuck;
 class QTouchEvent;
 class KisTransformStrategyBase;
 class KisWarpTransformStrategy;
@@ -279,6 +280,9 @@ private:
     QPainterPath m_selectionPath; // original (unscaled) selection outline, used for painting decorations
 
     KisToolTransformConfigWidget *m_optionsWidget {0};
+    void showQuickPuck();
+    void closeQuickPuck();
+    QPointer<QuickTransformPuck> m_quickPuck;
     QPointer<KisCanvas2> m_canvas;
 
     TransformTransactionProperties m_transaction;

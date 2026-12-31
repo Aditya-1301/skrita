@@ -27,6 +27,9 @@
 #include <QMenu>
 #include <QMenuBar>
 #include <QMdiSubWindow>
+#include <QTabBar>
+#include <QHelpEvent>
+#include <QToolTip>
 #include <QSettings>
 #include <QStatusBar>
 #include <QStackedWidget>
@@ -109,6 +112,15 @@ void SkritaWorkspace::initialize()
 {
     if (m_initialized || !m_window || !m_window->centralWidget()) return;
     m_initialized = true;
+    m_window->setProperty("skrita_document_presentation", true);
+    const auto presentView = [this](KisView *view) {
+        if (view && view->mainWindow() == m_window) SkritaDocumentTools::installViewPresentation(view);
+    };
+    connect(KisPart::instance(), &KisPart::sigViewAdded, this, presentView);
+    for (const auto &view : KisPart::instance()->views()) presentView(view);
+    connect(m_window, &QWidget::windowTitleChanged, this, [this] { updateDocumentTitle(); });
+    connect(KisConfigNotifier::instance(), &KisConfigNotifier::configChanged, this, [this] { updateDocumentTitle(); });
+
     QSet<QString> usedKeys;
     for (const auto &window : KisPart::instance()->mainWindows()) {
         if (window) usedKeys.insert(window->property("skrita_snapshot_key").toString());
@@ -391,21 +403,34 @@ KisDocument *SkritaWorkspace::activeDocument() const
 void SkritaWorkspace::updateDocument()
 {
     Q_EMIT cancelInteractions();
-    disconnect(m_modifiedConnection);
-    auto updateTitle = [this]() {
-        auto doc = activeDocument();
-        if (m_title) {
-            const QString text = doc ? doc->caption() + (doc->isModified() ? QStringLiteral(" *") : QString()) : i18n("No document");
-            m_title->setText(text);
-            m_title->setToolTip(text);
-            m_title->setAccessibleName(text);
-        }
-    };
+    for (const auto &connection : m_titleConnections) disconnect(connection);
+    m_titleConnections.clear();
+    auto updateTitle = [this] { updateDocumentTitle(); };
     if (auto doc = activeDocument()) {
-        m_modifiedConnection = connect(doc, &KisDocument::modified, this, updateTitle);
+        m_titleConnections << connect(doc, &KisDocument::modified, this, updateTitle)
+            << connect(doc, &KisDocument::sigPathChanged, this, updateTitle)
+            << connect(doc, &KisDocument::sigReadWriteChanged, this, updateTitle)
+            << connect(doc, &KisDocument::sigRecoveredChanged, this, updateTitle)
+            << connect(doc, &KisDocument::sigSavingFinished, this, updateTitle)
+            << connect(doc, &KisDocument::sigCompleteBackgroundSaving, this, updateTitle);
     }
-    updateTitle();
+    updateDocumentTitle();
     Q_EMIT documentContextChanged();
+}
+
+void SkritaWorkspace::updateDocumentTitle()
+{
+    const auto doc = activeDocument();
+    const QString text = SkritaDocumentTools::documentTitle(doc);
+    if (m_title) {
+        m_title->setText(text);
+        m_title->setToolTip(SkritaDocumentTools::documentToolTip(doc));
+        m_title->setAccessibleName(text);
+    }
+    if (m_window) {
+        const QString windowTitle = doc ? i18n("%1 — Skrita", text) : i18n("Skrita");
+        if (m_window->windowTitle() != windowTitle) m_window->setWindowTitle(windowTitle);
+    }
 }
 
 void SkritaWorkspace::exitCanvasOnly()
@@ -712,6 +737,23 @@ void SkritaWorkspace::fitToolbar()
 
 bool SkritaWorkspace::eventFilter(QObject *watched, QEvent *event)
 {
+    // Native TabBarFilter calls KisView::getTitle(), bypassing windowTitle.
+    // Handle its tooltip before that object filter can restore “Not Saved”.
+    if (m_initialized && event->type() == QEvent::ToolTip) {
+        auto tab = qobject_cast<QTabBar *>(watched);
+        if (tab && m_window && m_window->isAncestorOf(tab) &&
+            tab->parentWidget() && tab->parentWidget()->inherits("QMdiArea")) {
+            const auto help = static_cast<QHelpEvent *>(event);
+            const int index = tab->tabAt(help->pos());
+            if (index >= 0) {
+                // Use the displayed tab title, including after tabs are moved.
+                // Creation/activation-order subwindow lists need not match it.
+                QToolTip::showText(help->globalPos(), tab->tabText(index) + QLatin1Char('\n') +
+                    i18n("Recovery copies do not replace Save."), tab);
+                return true;
+            }
+        }
+    }
     if (watched == m_toolbar && event->type() == QEvent::Resize) fitToolbar();
     if (watched == m_window && event->type() == QEvent::Show) {
         initialize();

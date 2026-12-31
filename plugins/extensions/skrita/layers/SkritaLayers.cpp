@@ -16,6 +16,10 @@
 #include <kis_node.h>
 #include <kis_image.h>
 #include <kis_group_layer.h>
+#include <kis_processing_applicator.h>
+#include <kis_layer_utils.h>
+#include <commands/kis_image_layer_move_command.h>
+#include <commands/kis_image_layer_remove_command.h>
 #include <kis_cmb_composite.h>
 #include <KoCompositeOp.h>
 #include <KoCompositeOpRegistry.h>
@@ -33,10 +37,15 @@
 #include <QApplication>
 #include <QFrame>
 #include <QHeaderView>
+#include <QItemSelectionModel>
 #include <QLabel>
 #include <QLineEdit>
 #include <QKeyEvent>
 #include <QDrag>
+#include <QDragEnterEvent>
+#include <QDropEvent>
+#include <QMessageBox>
+#include <QPainterPath>
 #include <QMouseEvent>
 #include <QPushButton>
 #include <QToolButton>
@@ -91,17 +100,73 @@ public:
 protected:
     bool hitButton(const QPoint &point) const override { return rect().contains(point); }
 };
+QRect layerHandleRect(const QRect &row) { return QRect(row.right()-23,row.top()+3,24,44); }
+QRect groupFoldRect(const QRect &row) { return QRect(row.left(),row.top(),48,48); }
 class LayerTree : public QTreeView {
 public:
     using QTreeView::QTreeView;
     bool dragging = false;
+    std::function<bool()> canDrag;
+    std::function<void()> finishMove;
+    std::function<bool(const QModelIndex &)> canDropAt;
     void cancelDrag() { if (dragging) QDrag::cancel(); }
 protected:
+    void mousePressEvent(QMouseEvent *e) override {
+        const auto index=indexAt(e->pos());
+        const auto *nodes=qobject_cast<KisNodeModel*>(model());
+        const auto node=nodes ? nodes->nodeFromIndex(index) : KisNodeSP();
+        dragHandle=e->button()==Qt::LeftButton && index.isValid() && layerHandleRect(visualRect(index)).contains(e->pos());
+        if(e->button()==Qt::LeftButton && node && node->inherits("KisGroupLayer") && groupFoldRect(visualRect(index)).contains(e->pos())) {
+            foldPressed=true;setExpanded(index,!isExpanded(index));e->accept();return;
+        }
+        // Let Qt record its pressed index/position and preserve the selection
+        // until release. Skipping this for selected handles prevents startDrag.
+        QTreeView::mousePressEvent(e);
+    }
+    void mouseReleaseEvent(QMouseEvent *event) override {
+        if(foldPressed) {foldPressed=false;event->accept();return;}
+        QTreeView::mouseReleaseEvent(event);
+    }
+    void keyPressEvent(QKeyEvent *event) override {
+        const auto *nodes=qobject_cast<KisNodeModel*>(model());
+        const auto node=nodes ? nodes->nodeFromIndex(currentIndex()) : KisNodeSP();
+        if(event->key()==Qt::Key_Space && event->modifiers()==Qt::NoModifier && node && node->inherits("KisGroupLayer")) {
+            setExpanded(currentIndex(),!isExpanded(currentIndex()));event->accept();return;
+        }
+        QTreeView::keyPressEvent(event);
+    }
     void startDrag(Qt::DropActions actions) override {
+        if(!dragHandle || !canDrag || !canDrag())return;
         dragging = true;
-        QTreeView::startDrag(actions);
+        QTreeView::startDrag(actions & Qt::MoveAction);
         dragging = false;
     }
+    void dragEnterEvent(QDragEnterEvent *event) override {
+        if(event->source()!=this || !canDrag || !canDrag()) {event->ignore();return;}
+        // KisNodeModel deliberately leaves ItemIsDropEnabled unset until the
+        // view provides the MIME payload, as the stock Layer docker does.
+        model()->setData(QModelIndex(),QVariant::fromValue(static_cast<void*>(const_cast<QMimeData*>(event->mimeData()))),KisNodeModel::DropEnabled);
+        QTreeView::dragEnterEvent(event);
+    }
+    QModelIndex dropParent(const QPoint &position) const {
+        const auto index=indexAt(position);
+        return dropIndicatorPosition()==QAbstractItemView::OnItem ? index : index.parent();
+    }
+    void dragMoveEvent(QDragMoveEvent *event) override {
+        QTreeView::dragMoveEvent(event);
+        if(!canDropAt || !canDropAt(dropParent(event->pos())))event->ignore();
+    }
+    void dropEvent(QDropEvent *event) override {
+        if(event->source()!=this || !canDrag || !canDrag() || !canDropAt || !canDropAt(dropParent(event->pos()))) {event->ignore();return;}
+        // Native MIME insertion intentionally treats a folded group as a sibling
+        // target. Desktop Sketchbook drops onto the folder into it, so open it
+        // before handing the validated drop to the native model.
+        if(dropIndicatorPosition()==QAbstractItemView::OnItem)setExpanded(indexAt(event->pos()),true);
+        QTreeView::dropEvent(event);
+        if (event->isAccepted() && finishMove) finishMove();
+    }
+private:
+    bool dragHandle=false,foldPressed=false;
 };
 // Paint the arrows ourselves: inherited platform themes may supply invisible
 // image assets for QSpinBox even though its hit areas remain active.
@@ -145,6 +210,21 @@ public:
 private:
     KisNodeSP node; int before, after;
 };
+// The native remove command snapshots its entire subtree in its constructor.
+// Build it only after preceding move commands have emptied the group; otherwise
+// Ungroup would also remove artwork that has just been moved out of the folder.
+class RemoveEmptiedGroupCommand : public KUndo2Command {
+public:
+    RemoveEmptiedGroupCommand(KisImageWSP image,KisNodeSP node) : image(image),node(node) {}
+    void redo() override {
+        if(!command && node->childCount())return; // never delete unmoved artwork
+        if(!command)command.reset(new KisImageLayerRemoveCommand(image,node));
+        command->redo();
+    }
+    void undo() override {if(command)command->undo();}
+private:
+    KisImageWSP image;KisNodeSP node;std::unique_ptr<KUndo2Command> command;
+};
 class Rows : public QStyledItemDelegate {
 public:
     explicit Rows(QObject *parent) : QStyledItemDelegate(parent), previews(256) {}
@@ -165,10 +245,27 @@ public:
         (widget ? widget->style() : QApplication::style())->drawControl(QStyle::CE_ItemViewItem,&base,p,widget);
         // This role must match setPreferredThumnalSize(48) below; other sizes
         // force synchronous createPreferredThumbnail calls on the GUI thread.
-        const QImage thumb=qvariant_cast<QImage>(i.data(KisNodeModel::BeginThumbnailRole+48));
+        const auto *model=static_cast<const KisNodeModel*>(i.model());
+        const auto node=model->nodeFromIndex(i);
+        const bool group=node && node->inherits("KisGroupLayer");
+        const auto *tree=static_cast<const QTreeView*>(parent());
+        const bool expanded=tree->isExpanded(i);
+        const QImage thumb=group ? QImage() : qvariant_cast<QImage>(i.data(KisNodeModel::BeginThumbnailRole+48));
         const QRect thumbnail(o.rect.left()+3,o.rect.top()+3,44,44);
         p->save();p->setClipRect(o.rect);
-        if(!thumb.isNull()) {
+        if(group) {
+            // A folder is an operation on a container, never an artwork thumbnail.
+            p->fillRect(o.rect.adjusted(0,0,0,-33),o.state & QStyle::State_Selected ? QColor("#d3e3ed") : QColor("#e1e5e6"));
+            p->setPen(QPen(QColor("#515a60"),1.6));p->setBrush(QColor("#f7f8f7"));
+            const int x=thumbnail.left()+5,y=thumbnail.top()+9;
+            p->drawRect(QRect(x+2,y,12,6));p->drawRect(QRect(x,y+5,32,22));
+            if(expanded) {
+                QPainterPath flap;flap.moveTo(x-2,y+13);flap.lineTo(x+34,y+13);flap.lineTo(x+29,y+28);flap.lineTo(x+3,y+28);flap.closeSubpath();p->drawPath(flap);
+            }
+            const QPoint c(x+16,y+20);
+            if(expanded) {p->drawLine(c+QPoint(-4,-2),c+QPoint(0,2));p->drawLine(c+QPoint(0,2),c+QPoint(4,-2));}
+            else {p->drawLine(c+QPoint(-2,-4),c+QPoint(2,0));p->drawLine(c+QPoint(2,0),c+QPoint(-2,4));}
+        } else if(!thumb.isNull()) {
             const qint64 key=thumb.cacheKey();
             QPixmap *preview=previews.object(key);
             if(!preview) {
@@ -185,13 +282,17 @@ public:
             base.icon=i.data(Qt::DecorationRole).value<QIcon>();base.icon.paint(p,thumbnail);
         }
         p->setPen(QColor("#45484a"));p->setFont(base.font);
-        QRect name(o.rect.left()+52,o.rect.top()+3,qMax(0,o.rect.width()-55),24);
+        QRect name(o.rect.left()+52,o.rect.top()+3,qMax(0,o.rect.width()-80),24);
+        if(group) {QFont font=base.font;font.setBold(true);p->setFont(font);}
+        const QRect handle=layerHandleRect(o.rect);p->setPen(QPen(QColor("#6f7c84"),2));
+        for(int y=handle.top()+12;y<handle.bottom()-8;y+=6)for(int x=handle.left()+7;x<handle.right()-4;x+=6)p->drawPoint(x,y);
         p->drawText(name,Qt::AlignVCenter,base.fontMetrics.elidedText(i.data().toString(),Qt::ElideRight,name.width()));
-        if(i.data(KisNodeModel::ShouldGrayOutRole).toBool()) {
+        if(group) {
+            p->setPen(QColor("#66747d"));p->setFont(base.font);
+            p->drawText(name.translated(0,21),Qt::AlignVCenter,tr("%1 items · %2").arg(node->childCount()).arg(expanded?tr("Expanded"):tr("Collapsed")));
+        } else if(i.data(KisNodeModel::ShouldGrayOutRole).toBool()) {
             p->setPen(QColor("#777c7e"));p->drawText(name.translated(0,21),Qt::AlignVCenter,tr("Hidden"));
         }
-        const auto *model=static_cast<const KisNodeModel*>(i.model());
-        const auto node=model->nodeFromIndex(i);
         const auto props=node ? node->sectionModelProperties() : KisBaseNode::PropertyList();
         const auto ids=properties();
         for(int c=0;c<5;++c) {
@@ -232,7 +333,15 @@ public:
         return false;
     }
     bool helpEvent(QHelpEvent *event,QAbstractItemView *view,const QStyleOptionViewItem &option,const QModelIndex &index) override {
-        const QStringList names{tr("Show / hide layer"),tr("Lock / unlock layer"),tr("Inherit alpha from lower layers in this group"),tr("Lock alpha (preserve transparency)"),tr("Layer colour label")};
+        const auto *model=static_cast<const KisNodeModel*>(index.model());
+        const auto node=model->nodeFromIndex(index);
+        if(node && node->inherits("KisGroupLayer") && groupFoldRect(option.rect).contains(event->pos())) {
+            QToolTip::showText(event->globalPos(),tr("Expand / collapse group (keeps artwork visible)"),view);return true;
+        }
+        if(layerHandleRect(option.rect).contains(event->pos())) {
+            QToolTip::showText(event->globalPos(),tr("Drag to reorder; drop onto a folder to move into it. Drag outside its indented rows to move out."),view);return true;
+        }
+        const QStringList names{tr("Show / hide layer or entire group"),tr("Lock / unlock layer"),tr("Inherit alpha from lower layers in this group"),tr("Lock alpha (preserve transparency)"),tr("Layer colour label")};
         for(int c=0;c<5;++c)if(controlRect(option.rect,c).contains(event->pos())) {
             QToolTip::showText(event->globalPos(),names[c],view);return true;
         }
@@ -266,14 +375,27 @@ public:
         tree->setContextMenuPolicy(Qt::CustomContextMenu);
         connect(tree,&QWidget::customContextMenuRequested,this,[this](const QPoint &position){
             const QModelIndex index=tree->indexAt(position);
-            if(!selectIndex(index))return;
+            if(!selectIndex(index,true))return;
             showContextMenu(tree->viewport()->mapToGlobal(position));
         });
-        tree->setSelectionMode(QAbstractItemView::SingleSelection); tree->setEditTriggers(QAbstractItemView::NoEditTriggers);
+        tree->setSelectionMode(QAbstractItemView::ExtendedSelection); tree->setEditTriggers(QAbstractItemView::NoEditTriggers);
         // Native model validates hierarchy and routes drops through undoable node insertion.
         tree->setDragDropMode(QAbstractItemView::InternalMove); tree->setDefaultDropAction(Qt::MoveAction);
         tree->setObjectName(QStringLiteral("skrita_layer_tree"));tree->setAccessibleName(tr("Document layers")); tree->setIndentation(16);tree->setUniformRowHeights(true);
         tree->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+        tree->setRootIsDecorated(true);tree->setItemsExpandable(true);tree->setExpandsOnDoubleClick(false);
+        tree->setDropIndicatorShown(true);tree->setAutoExpandDelay(650);
+        tree->setStyleSheet(QStringLiteral("QTreeView::drop-indicator {border:2px solid #1687e8;background:#1687e8;}"));
+        tree->setToolTip(tr("Select layers; Shift-click for a range. Use the dotted handle to drag. Click a folder to fold/unfold."));
+        // Krita normally batches consecutive moves for 2250 ms. Each drop
+        // and each explicit menu command is a separate user gesture here.
+        tree->finishMove=[this]{if(valid())view->image()->requestStrokeEnd();};
+        tree->canDrag=[this]{return canMoveSelection();};
+        tree->canDropAt=[this](const QModelIndex &index){
+            return valid() && canDropSelection(index.isValid()?model->nodeFromIndex(index):view->image()->root());
+        };
+        connect(tree,&QTreeView::expanded,this,[this](const QModelIndex &i){if(model)if(auto node=model->nodeFromIndex(i))node->setCollapsed(false);tree->viewport()->update();});
+        connect(tree,&QTreeView::collapsed,this,[this](const QModelIndex &i){if(model)if(auto node=model->nodeFromIndex(i))node->setCollapsed(true);tree->viewport()->update();});
         tree->setIconSize(QSize(48,48));
         opacity = new OpacitySpinBox(this); opacity->setRange(0,100); opacity->setSuffix(tr(" %")); opacity->setMinimumHeight(44);
         opacity->setObjectName(QStringLiteral("skrita_layer_opacity_percent"));
@@ -368,7 +490,7 @@ public:
             connect(b,&QPushButton::clicked,this,[this,id]{native(id);}); return b;
         };
         addActionButton(tr("New group"),"add_new_group_layer");
-        addActionButton(tr("Group selected layer"),"create_quick_group");
+        addActionButton(tr("Group selected layers"),"create_quick_group");
         addActionButton(tr("Ungroup"),"quick_ungroup");
         mergeButton = addActionButton(tr("Merge with layer below"),"merge_layer");
         mergeButton->setToolTip(tr("Merge the selected layer or group using Krita's undoable merge command. This rasterizes a group when Merge Group is shown."));
@@ -384,6 +506,17 @@ public:
         connect(w,&SkritaWorkspace::cancelInteractions,this,[this]{ cancel(); },Qt::DirectConnection);
         connect(w,&SkritaWorkspace::workspaceActiveChanged,this,[this](bool active){ if(active) scheduleBind(); });
         connect(view->nodeManager(),&KisNodeManager::sigUiNeedChangeActiveNode,this,[this](KisNodeSP){ scheduleSync(); });
+        connect(view->nodeManager(),&KisNodeManager::sigUiNeedChangeSelectedNodes,this,[this](const KisNodeList &nodes){
+            if(!valid() || !model || !tree->selectionModel())return;
+            QItemSelection selection;
+            for(auto node:nodes) {
+                const auto index=model->indexFromNode(node);
+                if(index.isValid())selection.select(index,index);
+            }
+            QSignalBlocker block(tree->selectionModel());
+            tree->selectionModel()->select(selection,QItemSelectionModel::ClearAndSelect|QItemSelectionModel::Rows);
+            scheduleSync();
+        });
         bind();
     }
     ~Palette() override {
@@ -402,16 +535,164 @@ public:
         menu->setToolTipsVisible(true);
         menu->setStyleSheet(menu->styleSheet()+QStringLiteral("QMenu {background:#f1f1f0;color:#45484a;border:1px solid #b4b7b7;border-radius:0;} QMenu::item {min-height:36px;padding:0 16px;} QMenu::item:selected {background:#d3e3ed;} QMenu::item:disabled {color:#979b9d;} QSpinBox {border-radius:0;} QSpinBox::up-button,QSpinBox::down-button {width:22px;}"));
     }
-    bool selectIndex(const QModelIndex &index) {
+    bool selectIndex(const QModelIndex &index,bool preserveSelection=false) {
         if(!valid() || !model || !index.isValid() || index.model()!=model)return false;
         auto node=model->nodeFromIndex(index);
         if(!node || !node->parent())return false;
         cancelOpacityDrag();
-        tree->setCurrentIndex(index);
+        if(preserveSelection && tree->selectionModel()->isSelected(index))tree->selectionModel()->setCurrentIndex(index,QItemSelectionModel::NoUpdate);
+        else tree->setCurrentIndex(index);
         // CurrentChanged is not emitted when right-clicking the current row.
         if(view->nodeManager()->activeNode()!=node)model->setData(index,true,KisNodeModel::ActiveRole);
-        view->nodeManager()->slotSetSelectedNodes(KisNodeList{node});
+        view->nodeManager()->slotSetSelectedNodes(selectedNodes());
         sync();return view->nodeManager()->activeNode()==node;
+    }
+    void restoreExpansion(const QModelIndex &parent=QModelIndex()) {
+        if(!model)return;
+        if(parent.isValid())if(auto node=model->nodeFromIndex(parent))tree->setExpanded(parent,!node->collapsed());
+        for(int row=0;row<model->rowCount(parent);++row)restoreExpansion(model->index(row,0,parent));
+    }
+    KisNodeList selectedNodes() const {
+        KisNodeList nodes;
+        if(!model || !tree->selectionModel())return nodes;
+        // Tree order, top to bottom, including selected rows in folded groups.
+        std::function<void(QModelIndex)> visit=[&](QModelIndex parent){
+            for(int row=0;row<model->rowCount(parent);++row) {
+                const auto index=model->index(row,0,parent);
+                if(tree->selectionModel()->isSelected(index)) {
+                    if(auto node=model->nodeFromIndex(index))nodes.append(node);
+                } else visit(index); // selected ancestors own their whole subtree
+            }
+        };
+        visit(QModelIndex());return nodes;
+    }
+    bool canMoveSelection() const {
+        if(!valid() || !model || !document->isReadWrite())return false;
+        const auto nodes=selectedNodes();if(nodes.isEmpty())return false;
+        for(auto node:nodes)if(!node->parent() || !node->inherits("KisLayer") || !node->isEditable(false) || !node->parent()->isEditable(false))return false;
+        return true;
+    }
+    bool canGroupSelection() const {
+        if(!canMoveSelection())return false;
+        const auto nodes=selectedNodes();
+        for(auto node:nodes)if(node->parent()!=nodes.first()->parent())return false;
+        return true;
+    }
+    bool canDropSelection(KisNodeSP target) const {
+        if(!canMoveSelection() || !target || !target->inherits("KisGroupLayer") || !target->isEditable(false))return false;
+        auto root=target;while(root->parent())root=root->parent();
+        if(root!=view->image()->root())return false;
+        for(auto node:selectedNodes()) {
+            if(!target->allowAsChild(node))return false;
+            for(auto ancestor=target;ancestor;ancestor=ancestor->parent())if(ancestor==node)return false;
+        }
+        return true;
+    }
+    bool canMoveInto(KisNodeSP target) const {
+        if(!canDropSelection(target))return false;
+        for(auto node:selectedNodes())if(node->parent()==target)return false;
+        return true;
+    }
+    void moveSelection(KisNodeSP target,KisNodeSP above=KisNodeSP()) {
+        if(!canMoveInto(target))return;
+        view->nodeManager()->moveNodesDirect(selectedNodes(),target,above);
+        tree->finishMove();
+        if(auto index=model->indexFromNode(target);index.isValid())tree->expand(index);
+        scheduleSync();
+    }
+    void addGroupMoves(QMenu *menu) {
+        auto *into=menu->addMenu(tr("Move into group"));styleMenu(into);
+        into->setObjectName(QStringLiteral("skrita_move_into_group"));
+        auto rebuild=[this,into]{
+            into->clear();
+            if(!valid())return;
+            std::function<void(KisNodeSP,QString)> visit=[&](KisNodeSP parent,QString path){
+                for(auto child=parent->lastChild();child;child=child->prevSibling())if(child->inherits("KisGroupLayer")) {
+                    const QString name=path+child->name();
+                    auto *action=into->addAction(name,this,[this,child]{moveSelection(child,child->lastChild());});
+                    action->setEnabled(canMoveInto(child));visit(child,name+QStringLiteral(" / "));
+                }
+            };
+            visit(view->image()->root(),QString());
+            if(into->isEmpty())into->addAction(tr("No groups — create a New group first"))->setEnabled(false);
+        };
+        connect(into,&QMenu::aboutToShow,this,rebuild);
+        auto *out=menu->addAction(tr("Move out of group"),this,[this]{
+            const auto nodes=selectedNodes();if(nodes.isEmpty())return;
+            auto parent=nodes.first()->parent();
+            if(!parent || parent==view->image()->root())return;
+            for(auto node:nodes)if(node->parent()!=parent)return;
+            moveSelection(parent->parent(),parent); // keep even an empty source folder
+        });
+        out->setObjectName(QStringLiteral("skrita_move_out_of_group"));
+        connect(menu,&QMenu::aboutToShow,out,[this,out]{
+            auto nodes=selectedNodes();bool enabled=canMoveSelection() && !nodes.isEmpty();
+            auto parent=enabled ? nodes.first()->parent() : KisNodeSP();
+            enabled=enabled && parent && parent!=view->image()->root() && canMoveInto(parent->parent());
+            for(auto node:nodes)enabled=enabled && node->parent()==parent;
+            out->setEnabled(enabled);
+        });
+        auto *pass=menu->addAction(tr("Pass Through"),this,[this]{toggleProperty(KisLayerPropertiesIcons::passThrough);});
+        pass->setObjectName(QStringLiteral("skrita_group_pass_through"));pass->setCheckable(true);
+        connect(menu,&QMenu::aboutToShow,pass,[this,pass]{
+            auto node=valid()?view->nodeManager()->activeNode():KisNodeSP();
+            auto *group=dynamic_cast<KisGroupLayer*>(node.data());
+            pass->setVisible(bool(group));pass->setEnabled(group && document->isReadWrite() && node->isEditable(false));
+            pass->setChecked(group && group->passThroughMode());
+        });
+    }
+    void createGroup(bool withSelection) {
+        if(!valid() || !document->isReadWrite() || (withSelection && !canGroupSelection()))return;
+        if(!view->blockUntilOperationsFinished(view->image()) || !valid())return;
+        auto image=view->image();
+        KisGroupLayerSP group=new KisGroupLayer(image.data(),image->nextLayerName(tr("Group")),255);
+        group->setPassThroughMode(true);
+        const auto nodes=selectedNodes();
+        auto active=view->nodeManager()->activeNode();
+        KisNodeSP parent,above;
+        if(withSelection) {
+            if(!canGroupSelection())return;
+            parent=nodes.first()->parent();above=nodes.first();
+        } else {
+            // Same insertion rules as KisLayerManager: into an open editable
+            // folder, above a folded folder, otherwise above the active layer.
+            parent=active ? active : image->root();above=parent->lastChild();
+            if(parent->inherits("KisGroupLayer") && parent->collapsed() && parent->parent()) {above=parent;parent=parent->parent();}
+            while(parent && (!parent->allowAsChild(group) || !parent->isEditable(false))) {above=parent;parent=parent->parent();}
+            if(!parent)return;
+        }
+        if(auto *parentGroup=dynamic_cast<KisGroupLayer*>(parent.data()))group->resetCache(parentGroup->colorSpace());
+        KisNodeCommandsAdapter commands(view);
+        KisProcessingApplicator operation(image,KisNodeSP(),KisProcessingApplicator::NONE,KisImageSignalVector(),withSelection?kundo2_i18n("Group Layers"):kundo2_i18n("New Group"));
+        commands.applyOneCommandAsync(new KisLayerUtils::KeepNodesSelectedCommand(nodes,KisNodeList(),active,KisNodeSP(),image,false),&operation);
+        commands.addNodeAsync(group,parent,above,true,true,&operation);
+        // Remove topmost first, insert at the folder bottom. Reverse undo then
+        // restores each predecessor before a layer needs it as its old anchor.
+        if(withSelection)for(auto node:nodes)commands.applyOneCommandAsync(new KisImageLayerMoveCommand(image,node,group,KisNodeSP()),&operation);
+        commands.applyOneCommandAsync(new KisLayerUtils::KeepNodesSelectedCommand(KisNodeList(),KisNodeList{group},KisNodeSP(),group,image,true),&operation);
+        operation.end();scheduleSync();
+    }
+    bool canUngroup(KisNodeSP node) const {
+        if(!valid() || !document->isReadWrite() || !node || !node->inherits("KisGroupLayer") || !node->parent() || !node->isEditable(false) || !node->parent()->isEditable(false))return false;
+        for(auto child=node->lastChild();child;child=child->prevSibling())if(!child->isEditable(false) || !node->parent()->allowAsChild(child))return false;
+        return true;
+    }
+    void ungroup() {
+        auto node=valid()?view->nodeManager()->activeNode():KisNodeSP();
+        if(!canUngroup(node) || !view->blockUntilOperationsFinished(view->image()) || !canUngroup(node))return;
+        if(!node->childCount()) {
+            view->nodeManager()->slotSetSelectedNodes(KisNodeList{node});
+            view->nodeManager()->removeSingleNode(node);scheduleSync();return;
+        }
+        KisNodeList children;
+        for(auto child=node->lastChild();child;child=child->prevSibling())children.append(child);
+        KisNodeCommandsAdapter commands(view);
+        KisProcessingApplicator operation(view->image(),KisNodeSP(),KisProcessingApplicator::NONE,KisImageSignalVector(),kundo2_i18n("Ungroup Layers"));
+        commands.applyOneCommandAsync(new KisLayerUtils::KeepNodesSelectedCommand(selectedNodes(),KisNodeList(),node,KisNodeSP(),view->image(),false),&operation);
+        for(auto child:children)commands.applyOneCommandAsync(new KisImageLayerMoveCommand(view->image(),child,node->parent(),node),&operation);
+        commands.applyOneCommandAsync(new RemoveEmptiedGroupCommand(view->image(),node),&operation);
+        commands.applyOneCommandAsync(new KisLayerUtils::KeepNodesSelectedCommand(KisNodeList(),children,KisNodeSP(),children.first(),view->image(),true),&operation);
+        operation.end();scheduleSync();
     }
     QString deleteDisabledReason() const {
         if(!valid() || !model)return tr("Open a drawing to delete layers.");
@@ -428,6 +709,17 @@ public:
         // RemoveNodeHelper replaces a deleted final layer with an empty paint
         // layer in this same undo operation; never leave an unusable document.
         auto node=view->nodeManager()->activeNode();
+        const auto originalDocument=document;
+        if(node->inherits("KisGroupLayer") && node->childCount()) {
+            QMessageBox confirm(QMessageBox::Warning,tr("Delete group and its contents?"),
+                tr("Delete “%1” and every layer inside it? Use Ungroup to keep the artwork. Undo restores a deleted group.").arg(node->name()),QMessageBox::NoButton,this);
+            confirm.setObjectName(QStringLiteral("skrita_delete_group_confirmation"));
+            auto *remove=confirm.addButton(tr("Delete group and contents"),QMessageBox::DestructiveRole);
+            auto *keep=confirm.addButton(QMessageBox::Cancel);confirm.setDefaultButton(keep);confirm.setEscapeButton(keep);
+            confirm.exec();
+            if(confirm.clickedButton()!=remove)return;
+        }
+        if(!valid() || document!=originalDocument || view->nodeManager()->activeNode()!=node || !deleteDisabledReason().isEmpty())return;
         view->nodeManager()->slotSetSelectedNodes(KisNodeList{node});
         view->nodeManager()->removeSingleNode(node);
         scheduleSync();
@@ -436,7 +728,7 @@ public:
         menu->addSeparator();
         const QList<QPair<QString,QByteArray>> commands{
             {tr("New paint layer"),"add_new_paint_layer"},{tr("New empty group"),"add_new_group_layer"},
-            {tr("Group selected layer"),"create_quick_group"},{tr("Ungroup"),"quick_ungroup"},
+            {tr("Group selected layers"),"create_quick_group"},{tr("Ungroup"),"quick_ungroup"},
             {tr("Duplicate layer"),"duplicatelayer"},{tr("Merge with layer below / group"),"merge_layer"}};
         for(const auto &command:commands) {
             auto *action=menu->addAction(command.first,this,[this,id=command.second]{native(id.constData());});
@@ -444,6 +736,7 @@ public:
                 action->setEnabled(valid() && nativeEnabled(view->actionCollection()->action(QString::fromLatin1(id)),view->nodeManager()->activeNode()));
             });
         }
+        addGroupMoves(menu);
         auto *remove=menu->addAction(trashIcon(),tr("Delete layer"),this,[this]{deleteLayer();});
         remove->setObjectName(QStringLiteral("skrita_delete_layer_action"));
         connect(menu,&QMenu::aboutToShow,remove,[this,remove]{
@@ -467,8 +760,17 @@ public:
             connect(action,&QAction::triggered,this,[this,label]{
                 if (!valid()) return;
                 auto node=view->nodeManager()->activeNode();
-                if(!node || !document->isReadWrite() || node->colorLabelIndex()==label)return;
-                KisNodeCommandsAdapter commands(view);commands.applyOneCommandAsync(new ColorLabelCommand(node,label));
+                if(!node || !document->isReadWrite())return;
+                KisNodeList targets;
+                std::function<void(KisNodeSP)> visit=[&](KisNodeSP item){
+                    if(item->colorLabelIndex()!=label)targets.append(item);
+                    if(item->inherits("KisGroupLayer"))for(auto child=item->firstChild();child;child=child->nextSibling())visit(child);
+                };
+                visit(node);if(targets.isEmpty())return;
+                KisNodeCommandsAdapter commands(view);
+                KisProcessingApplicator operation(view->image(),KisNodeSP(),KisProcessingApplicator::NONE,KisImageSignalVector(),kundo2_i18n("Set Layer Color Label"));
+                for(auto item:targets)commands.applyOneCommandAsync(new ColorLabelCommand(item,label),&operation);
+                operation.end();
             });
         }
     }
@@ -518,27 +820,32 @@ public:
         QTimer::singleShot(0,this,[this]{bindPending=false;bind();});
     }
     bool nativeEnabled(QAction *action, KisNodeSP node) const {
-        if(!valid() || !model || !action || !action->isEnabled()) return false;
+        if(!valid() || !model || !document->isReadWrite()) return false;
+        const QString command=action ? action->objectName() : QString();
+        if(command==QStringLiteral("add_new_group_layer"))return true;
+        if(command==QStringLiteral("create_quick_group"))return canGroupSelection();
+        if(command==QStringLiteral("quick_ungroup"))return canUngroup(node);
+        if(!action || !action->isEnabled())return false;
         const QString id = action->objectName();
         if(id == QStringLiteral("merge_layer")) {
             if(!node || !node->isEditable(false) || !node->inherits("KisLayer")) return false;
             auto below = node->prevSibling();
             return node->inherits("KisGroupLayer") || (below && below->inherits("KisLayer") && below->isEditable(false));
         }
-        if(id == QStringLiteral("quick_ungroup"))
-            return node && node->isEditable(false) && (node->inherits("KisGroupLayer") || (node->parent() && node->parent()->parent()));
-        if(id == QStringLiteral("create_quick_group"))
-            return node && node->isEditable(false) && node->inherits("KisLayer");
         return true;
     }
     void native(const char *id) {
         if(!valid()) return;
+        const QByteArray command(id);
+        if(command=="add_new_group_layer") {createGroup(false);return;}
+        if(command=="create_quick_group") {createGroup(true);return;}
+        if(command=="quick_ungroup") {ungroup();return;}
         if(QByteArray(id)=="remove_layer") { deleteLayer();return; }
         auto node = view->nodeManager()->activeNode();
         auto *action = view->actionCollection()->action(QString::fromLatin1(id));
         if(!nativeEnabled(action,node)) return;
-        // This compact editor has single selection. Never apply a structural
-        // action to an unrelated multi-selection left by another native view.
+        // Other operations act on the displayed active node. Group/move
+        // commands explicitly use only this tree's own selected rows.
         if(node) view->nodeManager()->slotSetSelectedNodes(KisNodeList{node});
         action->trigger();
     }
@@ -579,8 +886,11 @@ public:
         connect(tree->selectionModel(),&QItemSelectionModel::currentChanged,this,[this](const QModelIndex &i){
             if(!valid() || !model || !i.isValid()) return;
             auto node=model->nodeFromIndex(i); if(!node) return;
-            view->nodeManager()->slotSetSelectedNodes(KisNodeList{node});
             if(view->nodeManager()->activeNode()!=node)model->setData(i,true,KisNodeModel::ActiveRole);
+            scheduleSync();
+        });
+        connect(tree->selectionModel(),&QItemSelectionModel::selectionChanged,this,[this]{
+            if(valid())view->nodeManager()->slotSetSelectedNodes(selectedNodes());
             scheduleSync();
         });
         connect(model,&QAbstractItemModel::dataChanged,this,[this](const QModelIndex &first,const QModelIndex &last){
@@ -588,9 +898,12 @@ public:
             if(!active.isValid() || (active.parent()==first.parent() && active.row()>=first.row() && active.row()<=last.row()))scheduleSync();
         });
         connect(model,&QAbstractItemModel::modelReset,this,[this]{scheduleSync();});
-        connect(model,&QAbstractItemModel::rowsInserted,this,[this](const QModelIndex &parent){tree->expand(parent);scheduleSync();});
+        connect(model,&QAbstractItemModel::rowsInserted,this,[this](const QModelIndex &parent,int first,int last){
+            for(int row=first;row<=last;++row)restoreExpansion(model->index(row,0,parent));
+            scheduleSync();
+        });
         connect(model,&QAbstractItemModel::rowsRemoved,this,[this]{scheduleSync();});
-        tree->expandAll(); sync();
+        restoreExpansion(); sync();
     }
     void bindNative(QAbstractButton *button, const char *id) {
         auto *action = view->actionCollection()->action(QString::fromLatin1(id));
@@ -652,7 +965,14 @@ public:
         // selection changes. Otherwise ActiveRole may reject a later click as
         // unchanged even though the node manager is on a different layer.
         if(index.isValid() && !index.data(KisNodeModel::ActiveRole).toBool())model->setData(index,true,KisNodeModel::ActiveRole);
-        if(index!=tree->currentIndex()) {QSignalBlocker block(tree->selectionModel());tree->setCurrentIndex(index);}
+        if(index!=tree->currentIndex()) {
+            QSignalBlocker block(tree->selectionModel());
+            if(tree->selectionModel()->isSelected(index))tree->selectionModel()->setCurrentIndex(index,QItemSelectionModel::NoUpdate);
+            else {
+                tree->setCurrentIndex(index);
+                view->nodeManager()->slotSetSelectedNodes(KisNodeList{node});
+            }
+        }
         if(!opacitySlider->isSliderDown() && (nodeChanged || !opacity->hasFocus() || !opacityDirty)) {
             const int percent = qRound(node->opacity()*100.0/255);
             QSignalBlocker spin(opacity), slider(opacitySlider); opacity->setValue(percent); opacitySlider->setValue(percent); opacityDirty=false;

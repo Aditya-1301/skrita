@@ -30,7 +30,7 @@ public:
         SkritaVisual::apply(this);
         setFocusPolicy(Qt::StrongFocus);
         setAccessibleName(tr("Brush size and opacity puck"));
-        setToolTip(tr("Brush size / opacity: drag left or right to change size; up or down to change opacity. Click or press Space for numeric values. The blue rim means controls are open. Drag the lower rim to move."));
+        setToolTip(tr("Brush size / opacity: drag left or right to change size; up or down to change opacity. Click or press Space for numeric values. The blue rim means controls are open. Drag the small bar below Opacity to move the puck."));
         setAccessibleDescription(tr("Circular brush size and opacity control. Horizontal drag changes size, vertical drag changes opacity. Click opens numeric controls."));
         setAttribute(Qt::WA_AcceptTouchEvents, false);
         qApp->installEventFilter(this);
@@ -152,7 +152,7 @@ private:
                 e->accept(); return true;
             }
             if (object == this && type == QEvent::TabletPress && e->button() == Qt::LeftButton && !(e->buttons() & ~Qt::LeftButton)) {
-                suppressMouse = true; begin(e->globalPosF(), true, e->uniqueId(), e->posF().y() >= 64); e->accept(); return true;
+                suppressMouse = true; begin(e->globalPosF(), true, e->uniqueId(), e->posF().y() >= 92); e->accept(); return true;
             }
         }
         if (type == QEvent::MouseButtonPress || type == QEvent::MouseMove || type == QEvent::MouseButtonRelease) {
@@ -166,7 +166,7 @@ private:
             }
             if (object == this && type == QEvent::MouseButtonPress && e->source() == Qt::MouseEventNotSynthesized) {
                 suppressMouse = false;
-                if (e->button() == Qt::LeftButton && e->buttons() == Qt::LeftButton) begin(e->screenPos(), false, 0, e->localPos().y() >= 64);
+                if (e->button() == Qt::LeftButton && e->buttons() == Qt::LeftButton) begin(e->screenPos(), false, 0, e->localPos().y() >= 92);
                 return true;
             }
         }
@@ -201,14 +201,23 @@ private:
         QLinearGradient inset(14,14,88,88); inset.setColorAt(0,QColor("#d9dbda")); inset.setColorAt(1,QColor("#f0f0ef"));
         p.setPen(QPen(QColor("#a9adad"),1));p.setBrush(inset);p.drawEllipse(QRectF(13,13,80,80));
         const double size=resources()?resources()->size():8;
-        const double radius=qBound(2.0,std::sqrt(size)*1.3,14.0);
+        const double radius=qBound(2.0,std::sqrt(size)*1.3,8.0);
         QFont labelFont=font();labelFont.setPixelSize(11);labelFont.setBold(true);p.setFont(labelFont);
-        p.setPen(QColor("#45484a"));p.drawText(QRect(15,20,76,18),Qt::AlignCenter,tr("Size"));
-        p.setPen(Qt::NoPen);p.setBrush(QColor(65,68,69,editable()?qRound(55+resources()->opacity()*170):70));p.drawEllipse(QPointF(53,47),radius,radius);
-        p.setPen(QColor("#45484a"));QFont f=font();f.setPixelSize(11);p.setFont(f);
-        p.drawText(QRect(9,60,88,17),Qt::AlignCenter,tr("%1 px").arg(size,0,'f',1));
-        f.setPixelSize(10);p.setFont(f);
-        p.drawText(QRect(10,75,86,14),Qt::AlignCenter,tr("Opacity %1%").arg(resources()?resources()->opacity()*100:100,0,'f',0));
+        const bool opacityDrag = pressed && !moving && axis == SkritaBrush::Axis::Opacity;
+        const bool sizeDrag = pressed && !moving && axis == SkritaBrush::Axis::Size;
+        const QColor ink("#45484a"), active("#0668b6");
+        p.setPen(sizeDrag ? active : ink);
+        p.drawText(QRect(15,12,76,16),Qt::AlignCenter,tr("↔ Size"));
+        p.setPen(Qt::NoPen);p.setBrush(QColor(65,68,69,editable()?qRound(55+resources()->opacity()*170):70));p.drawEllipse(QPointF(53,36),radius,radius);
+        p.setPen(sizeDrag ? active : ink);
+        labelFont.setBold(sizeDrag);
+        p.setFont(labelFont);
+        p.drawText(QRect(9,44,88,16),Qt::AlignCenter,tr("%1 px").arg(size,0,'f',1));
+        labelFont.setBold(opacityDrag);
+        p.setFont(labelFont);
+        p.setPen(opacityDrag ? active : ink);
+        p.drawText(QRect(9,60,88,15),Qt::AlignCenter,tr("↕ Opacity"));
+        p.drawText(QRect(20,74,66,15),Qt::AlignCenter,tr("%1%").arg(resources()?resources()->opacity()*100:100,0,'f',0));
         p.setPen(QPen(QColor("#8f9698"),1.4));p.drawLine(46,98,60,98);
 
     }

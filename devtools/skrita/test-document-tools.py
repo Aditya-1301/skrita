@@ -19,6 +19,8 @@ def main():
     header = (root / "plugins/extensions/skrita/DocumentTools.h").read_text()
     native = (root / "libs/ui/KisDocument.cpp").read_text()
     config = (root / "libs/ui/kis_config.cc").read_text()
+    native_view = (root / "libs/ui/KisView.cpp").read_text()
+    workspace = (root / "plugins/extensions/skrita/SkritaWorkspace.cpp").read_text()
     failures = []
     checks = 0
 
@@ -70,6 +72,60 @@ def main():
           "component does not overwrite documents or manipulate recovery files")
     check("std::numeric_limits<int>::max() / 1000" in header,
           "seconds editor bounds match the native signed-int millisecond timer")
+    # Pin the upstream presentation edge we replace. In particular, the native
+    # autosaving flag is not included in this document signal, and hiding the
+    # status bar forces floating messages regardless of the config preference.
+    check('SIGNAL(statusBarMessage(QString,int))' in native_view and
+          'SLOT(slotSavingStatusMessage(QString,int))' in native_view and
+          'sb->isHidden()' in body(native_view, "void KisView::slotSavingStatusMessage("),
+          "native source still has the two-argument hidden-statusbar popup route")
+    routine = body(header, "inline bool routineRecoveryMessage(")
+    expected_routine_messages = {
+        "Autosaving... %1", "Finished autosaving %1",
+        "Autosaving postponed: document is busy...",
+    }
+    check(set(re.findall(r'i18n\("([^"\n]+)"', routine)) == expected_routine_messages and
+          all(message in native for message in expected_routine_messages),
+          "recovery whitelist matches only the three native localized routine messages")
+    check('text.startsWith(pattern.left(pos))' in routine and
+          'text.endsWith(pattern.mid(pos + marker.size()))' in routine and
+          'pattern.indexOf(marker)' in routine,
+          "localized path substitution checks both prefix and suffix, not arbitrary autosave substrings")
+    presenter = body(header, "    explicit ViewPresentation(")
+    check('QObject::disconnect(document, SIGNAL(statusBarMessage(QString,int)),' in presenter and
+          'view, SLOT(slotSavingStatusMessage(QString,int)))' in presenter and
+          '!isSkritaView() || !routineRecoveryMessage(text)' in presenter and
+          'm_view->slotSavingStatusMessage(text, timeout)' in presenter,
+          "only this view's presenter is replaced; errors, manual saves and unknown messages are forwarded")
+    check('blockSignals' not in header and 'setShowFloatingMessage' not in header and
+          'setForceShow' not in header and 'setModified(' not in header,
+          "presentation neither globally hides messages nor changes document dirty state")
+    title = body(header, "inline QString documentTitle(")
+    check(all(token in title for token in (
+        'path().isEmpty()', 'Untitled — Unsaved', 'isModified()', ' — Modified',
+        'isRecovered()', ' — Recovered', 'isReadWrite()', ' — Read-only')) and
+        'caption()' not in title,
+        "title distinguishes never-saved, modified, recovered and read-only states without native Not Saved caption")
+    tooltip = body(header, "inline QString documentToolTip(")
+    check('isAutoSaveActive()' in tooltip and 'autoSaveInterval()' in tooltip and
+          'Recovery does not replace Save.' in tooltip and 'Timed recovery copies are off.' in tooltip,
+          "passive recovery explanation respects interval and per-document enablement")
+    check('job.flags & KritaUtils::SaveInAutosaveMode' in presenter and
+          'status.isOk()' in presenter and 'Newer edits may still be pending.' in presenter,
+          "recovery feedback comes from real job completion without claiming all edits are protected")
+    check('sigViewAdded' in workspace and 'KisPart::instance()->views()' in workspace and
+          'view->mainWindow() == m_window' in workspace and
+          'FindDirectChildrenOnly' in body(header, 'inline void installViewPresentation('),
+          "Skrita installs once per view, covers existing and future views, and scopes by window")
+    check(all(signal in workspace and signal in presenter for signal in (
+        'sigPathChanged', 'sigReadWriteChanged', 'sigRecoveredChanged', 'sigSavingFinished',
+        'sigCompleteBackgroundSaving', 'windowTitleChanged')) and
+        'SkritaDocumentTools::documentTitle(doc)' in workspace and
+        'm_view->setWindowTitle(title)' in header and 'subWindow->setWindowTitle(title)' in header,
+        "toolbar, main window, views and subwindows refresh through title/save/recovery hooks")
+    check('Native TabBarFilter' in workspace and 'tab->tabText(index)' in workspace and
+          'QToolTip::showText' in workspace,
+          "MDI tab tooltip bypasses the native caption source and follows displayed/reordered tabs")
     problem = body(header, "inline QString paintLayerProblem(")
     check(all(token in problem for token in (
         "dynamic_cast<KisPaintLayer *>", "isEditable(false)", "alphaLocked()",
@@ -106,7 +162,8 @@ def main():
 
     declarations = {
         "libs/ui/kis_config.h": ("KRITAUI_EXPORT KisConfig", "setAutoSaveInterval", "autoSaveInterval", "undoEnabled"),
-        "libs/ui/KisDocument.h": ("KRITAUI_EXPORT KisDocument", "isReadWrite", "isSaving"),
+        "libs/ui/KisDocument.h": ("KRITAUI_EXPORT KisDocument", "isReadWrite", "isSaving", "isAutoSaveActive", "sigCompleteBackgroundSaving"),
+        "libs/ui/KisView.h": ("KRITAUI_EXPORT KisView", "slotSavingStatusMessage", "mainWindow() const"),
         "libs/ui/KisViewManager.h": ("KRITAUI_EXPORT KisViewManager", "KisDocument *document()", "KisImageWSP image()", "KisNodeSP activeNode()"),
         "libs/global/kis_config_notifier.h": ("KRITAGLOBAL_EXPORT KisConfigNotifier", "notifyConfigChanged"),
         "libs/image/kis_processing_applicator.h": ("KRITAIMAGE_EXPORT KisProcessingApplicator", "applyCommand", "void end()"),
@@ -128,7 +185,9 @@ def main():
         for symbol in (
             "KisConfig::setAutoSaveInterval(int) const", "KisConfig::autoSaveInterval(bool) const",
             "KisConfig::undoEnabled(bool) const", "KisDocument::isReadWrite() const",
-            "KisDocument::isSaving() const", "KisViewManager::document() const",
+            "KisDocument::isSaving() const", "KisDocument::isAutoSaveActive()",
+            "KisView::slotSavingStatusMessage(QString const&, int, bool)",
+            "KisView::mainWindow() const", "KisViewManager::document() const",
             "KisViewManager::image() const", "KisViewManager::activeNode()",
         ):
             check(symbol in result.stdout, "existing native UI library exports " + symbol)

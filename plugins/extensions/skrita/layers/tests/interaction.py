@@ -113,7 +113,7 @@ def run(args=None):
         count=len(doc.rootNode().childNodes());click(buttons['New group']);wait()
         check(len(doc.rootNode().childNodes())==count+1,'new group uses native action')
         app.action('edit_undo').trigger();wait();doc.waitForDone();check(len(doc.rootNode().childNodes())==count,'new group native undo')
-        doc.setActiveNode(ink);wait();click(buttons['Group selected layer']);QTest.qWait(1200);doc.waitForDone()
+        doc.setActiveNode(ink);wait();click(buttons['Group selected layers']);QTest.qWait(1200);doc.waitForDone()
         check(ink.parentNode().uniqueId()!=doc.rootNode().uniqueId() and ink.parentNode().type()=='grouplayer','group selected layer uses native node action')
         grouped=ink.parentNode();doc.setActiveNode(grouped);wait();click(buttons['Ungroup']);QTest.qWait(1200);doc.waitForDone()
         check(ink.parentNode().uniqueId()==doc.rootNode().uniqueId(),'ungroup uses native node action')
