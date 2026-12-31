@@ -3,6 +3,9 @@
 #include <cassert>
 int main() {
     using namespace SkritaLagoon;
+    assert(hub(0,0) && hub(26,0) && hub(0,-26));
+    assert(!hub(27,0) && !hub(-27,0));
+    assert(!hub(156,0) && !hub(100,-100));
     assert(sector(0, 0) == -1);
     assert(sector(39, 0) == -1);
     assert(sector(40, 0) == 0);

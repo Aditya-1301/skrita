@@ -16,6 +16,7 @@
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPointer>
+#include <QRegion>
 #include <QPushButton>
 #include <QTabletEvent>
 #include <QTimer>
@@ -29,7 +30,8 @@ public:
         SkritaVisual::apply(this);
         setFocusPolicy(Qt::StrongFocus);
         setAccessibleName(tr("Brush size and opacity puck"));
-        setToolTip(tr("Drag horizontally: size. Vertically: opacity. Click: numeric values. Lower rim: move."));
+        setToolTip(tr("Brush size / opacity: drag left or right to change size; up or down to change opacity. Click or press Space for numeric values. The blue rim means controls are open. Drag the lower rim to move."));
+        setAccessibleDescription(tr("Circular brush size and opacity control. Horizontal drag changes size, vertical drag changes opacity. Click opens numeric controls."));
         setAttribute(Qt::WA_AcceptTouchEvents, false);
         qApp->installEventFilter(this);
         connect(ws, &SkritaWorkspace::cancelInteractions, this, [this] { cancel(); }, Qt::DirectConnection);
@@ -171,6 +173,10 @@ private:
         return QWidget::eventFilter(object, event);
     }
     bool event(QEvent *event) override {
+        if (event->type() == QEvent::Resize) setMask(QRegion(rect().adjusted(2,2,-2,-2),QRegion::Ellipse));
+        if (event->type() == QEvent::Show || event->type() == QEvent::Hide) {
+            if (auto *toggle=findChild<QAction *>(QStringLiteral("skrita_toggle_brush_puck"))) toggle->setChecked(!isHidden());
+        }
         // Let every application filter see an unowned tail before consuming it
         // locally. Another overlay may own it regardless of filter install order.
         switch (event->type()) {
@@ -190,17 +196,19 @@ private:
     }
     void paintEvent(QPaintEvent *) override {
         QPainter p(this); p.setRenderHint(QPainter::Antialiasing);
-        SkritaVisual::puck(p,QRectF(2,2,102,102),hasFocus());
+        SkritaVisual::puck(p,QRectF(2,2,102,102),hasFocus() || editor || pressed);
+        if (editor) {p.setPen(QPen(QColor("#54788e"),3));p.setBrush(Qt::NoBrush);p.drawEllipse(QRectF(5,5,96,96));}
         QLinearGradient inset(14,14,88,88); inset.setColorAt(0,QColor("#d9dbda")); inset.setColorAt(1,QColor("#f0f0ef"));
         p.setPen(QPen(QColor("#a9adad"),1));p.setBrush(inset);p.drawEllipse(QRectF(13,13,80,80));
         const double size=resources()?resources()->size():8;
-        const double radius=qBound(2.0,std::sqrt(size)*1.7,22.0);
+        const double radius=qBound(2.0,std::sqrt(size)*1.3,14.0);
+        QFont labelFont=font();labelFont.setPixelSize(11);labelFont.setBold(true);p.setFont(labelFont);
+        p.setPen(QColor("#45484a"));p.drawText(QRect(15,20,76,18),Qt::AlignCenter,tr("Size"));
         p.setPen(Qt::NoPen);p.setBrush(QColor(65,68,69,editable()?qRound(55+resources()->opacity()*170):70));p.drawEllipse(QPointF(53,47),radius,radius);
-        if (pressed && !moving) {
-            p.setPen(QColor("#45484a"));QFont f=font();f.setPixelSize(11);p.setFont(f);
-            p.drawText(QRect(7,70,94,20),Qt::AlignCenter,
-                axis==SkritaBrush::Axis::Opacity ? tr("%1 %").arg(resources()->opacity()*100,0,'f',0) : tr("%1 px").arg(size,0,'f',1));
-        }
+        p.setPen(QColor("#45484a"));QFont f=font();f.setPixelSize(11);p.setFont(f);
+        p.drawText(QRect(9,60,88,17),Qt::AlignCenter,tr("%1 px").arg(size,0,'f',1));
+        f.setPixelSize(10);p.setFont(f);
+        p.drawText(QRect(10,75,86,14),Qt::AlignCenter,tr("Opacity %1%").arg(resources()?resources()->opacity()*100:100,0,'f',0));
         p.setPen(QPen(QColor("#8f9698"),1.4));p.drawLine(46,98,60,98);
 
     }
@@ -222,6 +230,9 @@ QWidget *registerSkritaBrushPuck(SkritaWorkspace *workspace, KisViewManager *vie
     auto *puck = new BrushPuck(workspace, view);
     auto *toggle = new QAction(QObject::tr("Brush controls"), puck);
     toggle->setObjectName(QStringLiteral("skrita_toggle_brush_puck"));
+    toggle->setCheckable(true);
+    toggle->setToolTip(QObject::tr("Show or hide the circular Size and Colour pucks. Checked means the brush puck is visible."));
     if (!workspace->registerOverlay(QStringLiteral("brush_puck"), puck, QRect(132,64,108,108), toggle)) { delete puck; return nullptr; }
+    toggle->setChecked(!puck->isHidden());
     return puck;
 }

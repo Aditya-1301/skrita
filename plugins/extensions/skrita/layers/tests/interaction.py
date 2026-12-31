@@ -57,7 +57,7 @@ def run(args=None):
         QTest.mouseMove(slider,QPoint(slider.width()//3,slider.height()//2));wait()
         check(ink.opacity()==before,'slider drag defers commit')
         QTest.mouseRelease(slider,Qt.LeftButton,pos=QPoint(slider.width()//3,slider.height()//2));wait();doc.waitForDone()
-        check(ink.opacity()!=before and ink.opacity()==round(spin.value()*255/100),'slider release updates native opacity and percent')
+        check(ink.opacity()!=before and ink.opacity()==(spin.value()*255+50)//100,'slider release updates native opacity and percent')
         app.action('edit_undo').trigger();wait();doc.waitForDone();check(ink.opacity()==before,'single undo restores entire opacity drag')
         QTest.mousePress(slider,Qt.LeftButton,pos=QPoint(slider.width()//4,slider.height()//2));QTest.keyClick(slider,Qt.Key_Escape);wait()
         check(ink.opacity()==before and not slider.isSliderDown() and slider.value()==100,'Escape cancels opacity drag')
@@ -87,7 +87,14 @@ def run(args=None):
         click(controls['Lock alpha']);check(ink.alphaLocked(),'alpha lock updates native property')
         app.action('edit_undo').trigger();wait();doc.waitForDone();check(not ink.alphaLocked(),'alpha lock native undo')
         group=doc.createGroupLayer('Advanced group');doc.rootNode().addChildNode(group,None)
-        mask=doc.createNode('Native transparency mask','transparencymask');ink.addChildNode(mask,None)
+        # A bare createNode('transparencymask') lacks a pixel selection.
+        # Use the real command so the fixture also supports native KRA autosave.
+        doc.setActiveNode(ink);wait()
+        menu.aboutToShow.emit()
+        add_mask=menu.findChild(QAction,'skrita_layer_extra_add_new_transparency_mask')
+        check(add_mask and add_mask.isEnabled(),'layer menu enables native transparency mask')
+        add_mask.trigger();wait();doc.waitForDone()
+        mask=next(n for n in ink.childNodes() if n.type()=='transparencymask')
         doc.setActiveNode(mask);wait()
         check(not spin.isEnabled() and not combo.isEnabled(),'transparency mask disables opacity and blend')
         check(not controls['Inherit alpha'].isEnabled() and not controls['Lock alpha'].isEnabled(),'mask disables unsupported alpha properties')
@@ -128,6 +135,8 @@ def run(args=None):
         scroll.ensureWidgetVisible(combo);wait()
         check(not combo.visibleRegion().isEmpty(),'advanced blend control visible after structural undo')
         main.grab().save(str(out/'advanced-controls.png'))
+        from feedback import run as feedback_regressions
+        feedback_regressions(app, doc, palette, base, ink, check, wait)
         (out/'result.json').write_text(json.dumps({'status':'passed','checks':checks},indent=2))
     except Exception:
         (out/'result.json').write_text(json.dumps({'status':'failed','checks':checks,'error':traceback.format_exc()},indent=2));print(traceback.format_exc(),flush=True)

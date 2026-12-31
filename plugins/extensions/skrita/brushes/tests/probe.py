@@ -119,8 +119,9 @@ class Probe(Extension):
             baseline = pixels(doc)
             reset = app.action('skrita_reset_layout')
             check(reset is not None, 'production layout reset action exists')
-            reset.trigger()
-            pump()
+            if PHASE == 'library':
+                reset.trigger()
+                pump()
             strip = w.findChild(QWidget, 'skrita_overlay_favourites')
             lib = w.findChild(QWidget, 'skrita_overlay_brush_library')
             panel = w.findChild(QWidget, 'skrita_overlay_brush_properties')
@@ -128,15 +129,45 @@ class Probe(Extension):
             opener = strip.findChild(QToolButton, 'skrita_brush_library_button')
             prop = strip.findChild(QToolButton, 'skrita_brush_properties_button')
             close_prop = panel.findChild(QToolButton, 'skrita_brush_properties_close')
-            tiles = lambda: [b for b in strip.findChildren(QToolButton) if b.isCheckable() and b != opener]
+            categories = strip.findChild(QComboBox, 'skrita_brush_categories')
+            pin = strip.findChild(QToolButton, 'skrita_pin_brush_category')
+            previous = strip.findChild(QToolButton, 'skrita_brush_previous_page')
+            following = strip.findChild(QToolButton, 'skrita_brush_next_page')
+            grip = strip.findChild(QToolButton, 'skrita_brush_resize_grip')
+            indicator = w.findChild(QToolButton, 'skrita_current_brush_indicator')
+            toggle = strip.findChild(QAction, 'skrita_toggle_favourites')
+            tiles = lambda: [b for b in strip.findChildren(QToolButton, 'skrita_brush_tile')
+                             if b.property('brushFavourite')]
+            visible_tiles = lambda: [b for b in strip.findChildren(QToolButton, 'skrita_brush_tile')
+                                     if b.isVisible()]
+            def resize_by(delta, cancel=False):
+                start_geometry = strip.geometry()
+                start = grip.rect().center()
+                target = grip.mapToGlobal(start) + delta
+                check(QApplication.widgetAt(grip.mapToGlobal(start)) == grip,
+                      'real pointer reaches visible resize corner')
+                QTest.mousePress(grip, Qt.LeftButton, Qt.NoModifier, start)
+                QTest.mouseMove(grip, grip.mapFromGlobal(target), 20)
+                pump()
+                if cancel:
+                    QTest.keyClick(grip, Qt.Key_Escape)
+                QTest.mouseRelease(grip, Qt.LeftButton, Qt.NoModifier, grip.mapFromGlobal(target))
+                pump()
+                if cancel:
+                    check(strip.geometry() == start_geometry and QWidget.mouseGrabber() is None,
+                          'Escape restores palette geometry and releases resize capture')
             def reveal_favourite(tile):
-                down = next(b for b in strip.findChildren(QToolButton)
-                            if b.accessibleName() == 'More brushes')
-                for _ in range(8):
-                    if QApplication.widgetAt(tile.mapToGlobal(tile.rect().center())) == tile:
+                categories.setCurrentIndex(0)
+                pump()
+                while previous.isEnabled():
+                    click(previous)
+                for _ in range(len(tiles()) + 1):
+                    if tile.isVisible() and QApplication.widgetAt(tile.mapToGlobal(tile.rect().center())) == tile:
                         return
-                    click(down)
-                check(False, 'favourite can be reached with real scroll control')
+                    if not following.isEnabled():
+                        break
+                    click(following)
+                check(False, 'favourite can be reached with real page control')
 
             def show_favourites():
                 if strip.isHidden():
@@ -147,6 +178,12 @@ class Probe(Extension):
                     check(strip.isVisible(), 'toolbar reopens favourites')
 
             show_favourites()
+            check(all(x is not None for x in (categories, pin, previous, following, grip, indicator)),
+                  'real category, page, resize and persistent current-brush controls exist')
+            check(toggle.isCheckable() and toggle.isChecked(), 'palette toolbar toggle reflects visible palette')
+            check(indicator.isVisible() and not indicator.icon().isNull()
+                  and indicator.property('currentBrushName') == preset()[0],
+                  'toolbar displays native current preset name and thumbnail')
             check(opener.text() == 'Brush Library' and opener.accessibleName() == 'Brush Library',
                   'labelled library control is discoverable')
             check(not lib.isWindow() and lib.parentWidget() == strip.parentWidget(),
@@ -195,6 +232,80 @@ class Probe(Extension):
                 combo.setCurrentIndex(2)
                 pump()
                 check(model.rowCount() < count and preset() == original, 'category filters without selecting a brush')
+                native_tag_url = combo.currentData(Qt.UserRole + 1)
+                native_tag_count = model.rowCount()
+                native_tag_names = {model.index(i, 0).data(Qt.UserRole + 2) for i in range(model.rowCount())}
+                compact_index = categories.findData(native_tag_url)
+                check(compact_index > 0, 'compact categories contain actual native Krita tag URL', tag=native_tag_url)
+                library_pin = lib.findChild(QToolButton, 'skrita_pin_library_category')
+                check(library_pin is not None and library_pin.isEnabled(), 'native library tag exposes Pin category to Palette')
+                click(library_pin)
+                check(not lib.isVisible() and categories.currentData() == native_tag_url and pin.isChecked(),
+                      'library Pin displays complete actual category in palette')
+                click(pin)
+                check(strip.property('brushSetCount') == native_tag_count and preset() == original,
+                      'compact category browses native tagged resources without applying brush')
+                check(all(b.accessibleName() in native_tag_names for b in visible_tiles()),
+                      'category thumbnails belong to actual native tag')
+                category_tile = next((b for b in visible_tiles() if b.accessibleName() != original[0]), None)
+                check(category_tile is not None, 'actual category exposes a different installed brush to select')
+                category_name = category_tile.accessibleName()
+                click(category_tile)
+                check(preset()[0] == category_name and indicator.property('currentBrushName') == category_name
+                      and saved_favourites() == initial,
+                      'category tile selects actual native preset without changing favourites')
+                before = len(activations)
+                click(category_tile)
+                properties_open(before)
+                original = preset()
+                check(pin.isEnabled() and not pin.isChecked(), 'real tag category can be pinned')
+                click(pin)
+                check(pin.isChecked() and native_tag_url in QSettings().value('skrita/brushes/pinnedTagsV1')
+                      and categories.currentIndex() == 1 and saved_favourites() == initial,
+                      'pinning stores stable tag URL beside favourites without changing favourite resources')
+                click(pin)
+                check(not pin.isChecked() and native_tag_url not in (QSettings().value('skrita/brushes/pinnedTagsV1') or []),
+                      'unpinning preserves native tag resources')
+                click(pin)
+                pinned_tag_url = native_tag_url
+                categories.setCurrentIndex(categories.findData('All'))
+                pump()
+                check(strip.property('brushSetCount') == count and not previous.isEnabled() and following.isEnabled(),
+                      'All set has real installed count and enabled next page')
+                first_page = [b.accessibleName() for b in visible_tiles()]
+                click(following)
+                check(previous.isEnabled() and strip.property('brushPage') == 1
+                      and [b.accessibleName() for b in visible_tiles()] != first_page and preset() == original,
+                      'down arrow displays the next brush page without applying a brush')
+                click(previous)
+                check(not previous.isEnabled() and strip.property('brushPage') == 0
+                      and [b.accessibleName() for b in visible_tiles()] == first_page,
+                      'up arrow restores first page and visibly disables at limit')
+                # Both limits are checked against the entire real installed library.
+                for _ in range(count):
+                    if not following.isEnabled():
+                        break
+                    click(following)
+                last_page = strip.property('brushPage')
+                check(not following.isEnabled() and last_page > 0 and previous.isEnabled(),
+                      'last brush page visibly disables the down arrow', page=last_page)
+                old_size, old_capacity = strip.size(), strip.property('brushPageCapacity')
+                resize_by(QPoint(100, 80), cancel=True)
+                resize_by(QPoint(100, 80))
+                check(strip.width() > old_size.width() and strip.height() > old_size.height()
+                      and strip.property('brushPageCapacity') > old_capacity
+                      and strip.parentWidget().rect().contains(strip.geometry()),
+                      'corner drag expands bounded palette and exposes more brushes')
+                grip.setFocus()
+                old_width = strip.width()
+                QTest.keyClick(grip, Qt.Key_Right, Qt.ShiftModifier)
+                pump()
+                check(strip.width() > old_width, 'keyboard can resize visible palette corner')
+                categories.setCurrentIndex(0)
+                pump()
+                check(not pin.isEnabled() and not previous.isEnabled() and not following.isEnabled(),
+                      'favourites remain independent and both page limits disable when all fit')
+                click(opener)
                 combo.setCurrentIndex(0)
                 search.setText('zzzz_no_brush_matches')
                 pump()
@@ -241,6 +352,19 @@ class Probe(Extension):
                       'quick selection leaves favourites and persistence unchanged')
                 check(any(target_name in l.text() for l in lib.findChildren(QLabel)),
                       'library current-brush label follows actual selection')
+                check(indicator.property('currentBrushName') == target_name and not indicator.icon().isNull()
+                      and target_name in strip.findChild(QLabel, 'skrita_palette_current_name').text(),
+                      'current-brush name and preview follow a resource outside favourites')
+                toolbar = w.findChild(QToolBar, 'skrita_compact_toolbar')
+                click(toolbar.widgetForAction(toggle))
+                check(not strip.isVisible() and not lib.isVisible() and not toggle.isChecked()
+                      and indicator.isVisible() and indicator.property('currentBrushName') == target_name,
+                      'current brush stays visible in toolbar while palette and library are hidden')
+                before = len(activations)
+                click(indicator)
+                properties_open(before)
+                show_favourites()
+                click(opener)
                 QTest.keyClick(grid, Qt.Key_Down)
                 pump()
                 keyboard_name = grid.currentIndex().data(Qt.UserRole + 2)
@@ -349,11 +473,22 @@ class Probe(Extension):
                 pump()
                 click(opener)
                 w.grab().save(str(OUT / 'library-1440x900.png'))
+                QTest.keyClick(grid, Qt.Key_Escape)
+                pump()
+                resize_by(QPoint(80, 60))
+                expected = json.loads((OUT / 'expected.json').read_text())
+                expected.update(pinned_tag_url=pinned_tag_url, palette_geometry=strip.geometry().getRect())
+                (OUT / 'expected.json').write_text(json.dumps(expected))
             else:
                 expected = json.loads((OUT / 'expected.json').read_text())
                 identity = expected['identity']
                 saved = saved_favourites()
                 if PHASE == 'restart':
+                    check(strip.geometry().getRect() == tuple(expected['palette_geometry']),
+                          'fresh process restores resized palette geometry', geometry=strip.geometry().getRect())
+                    restored = categories.findData(expected['pinned_tag_url'])
+                    check(restored == 1 and categories.itemText(restored).startswith('★'),
+                          'fresh process restores actual pinned category beside favourites')
                     check(saved == expected['favourites'] and len(tiles()) == 9,
                           'fresh process restores all nine portable favourite identities')
                     tile = tiles()[-1]

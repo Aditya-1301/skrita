@@ -40,10 +40,16 @@ for three separate Krita processes, then destroyed with the container:
    click/press/cancellation semantics, public active preset name and filename,
    keyboard browse/Enter, current preset feedback, convergent overlay stacking
    with the real Properties panel also open,
-   explicit/duplicate Add, real strip scrolling, portable favourite identity, repeat selection and
+   explicit/duplicate Add, real set paging and endpoint disabling, portable favourite identity, repeat selection and
    double-click, both real Properties buttons and real close control, Escape,
    and an actual 800×600 viewport.
-2. **restart** checks all nine persisted identities, thumbnail resolution and the
+   The tablet-feedback checks also compare a compact category with the native
+   library's actual tag URL/resources, pin from both library and palette, unpin
+   without changing favourites, walk All to its last page, resize with the visible
+   corner (including Escape rollback and keyboard resizing), and verify current
+   preset feedback for an unpinned brush while both palette and library are hidden.
+2. **restart** checks restored corner-resized geometry and pinned tag URLs before
+   any layout reset, all nine persisted identities, thumbnail resolution and the
    active preset selected by the restored favourite; opens real Properties,
    removes the restored favourite and verifies it remains installed in the grid.
 3. **removed** checks that a second restart retains the removal and the resource
@@ -70,7 +76,8 @@ SHA-256 and runner/probe/launcher hashes. `report.json` contains phase exit code
 all executed assertions and the aggregate result. The host also checks that
 the module and action hashes remain unchanged through the run. Each phase also emits a JSON
 report and a combined stdout/stderr log. `expected.json` captures the portable
-identity added before restart. Large/small viewport PNGs and failure PNGs provide
+identity, complete favourite list, pinned tag URL and final palette geometry
+added before restart. Large/small viewport PNGs and failure PNGs provide
 supporting evidence; assertions, rather than screenshots, determine the exit code.
 
 ## Limits
@@ -87,7 +94,25 @@ These tests cover library/Properties integration, not the full Basic/Advanced
 engine editor, scratchpad rendering or global engine locks. A failed assertion
 stops that phase, so unexecuted later assertions are not implied to pass.
 
-## Verified run — 2026-12-31
+## Current tablet-feedback validation
+
+The integrated feedback build passed 279 checks on a private Xvfb display.
+The library phase passed 218 checks, restart passed 39 and removed passed 22.
+All three app processes exited successfully. Coverage includes real toolbar
+clicks at 800 × 600, category pin persistence and brush palette resizing.
+
+Run the three-phase probe above after rebuilding the integrated module.
+It requires the actual paging controls, tag pins, resize grip and current brush
+indicator. Missing controls fail the run.
+
+For a fast, GUI-free syntax check that writes no files:
+
+```sh
+python3 -c 'import ast,pathlib; [ast.parse(p.read_text(), filename=str(p)) for p in pathlib.Path("plugins/extensions/skrita/brushes/tests").glob("*.py")]; print("Python test syntax: OK")'
+git diff --check -- plugins/extensions/skrita/brushes/SkritaBrushPalette.cpp plugins/extensions/skrita/brushes/SkritaBrushPalette.h plugins/extensions/skrita/brushes/tests docs/skrita/brush-library.md docs/skrita/brush-library-tests.md
+```
+
+## Historical verified run — 2026-12-31 (before tablet-feedback changes)
 
 The combined uninstrumented production module passed all 177 assertions: 122 in `library`, 36 in `restart`, and 19 in `removed`. All three Krita processes and the host runner exited 0. The installed grid contained 144 presets. At 800×600, the library was bounded to `(124, 0, 420, 554)` inside an 800×554 overlay parent. The module and action hashes were unchanged before and after execution.
 

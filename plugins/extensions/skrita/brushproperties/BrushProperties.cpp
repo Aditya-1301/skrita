@@ -107,8 +107,8 @@ public:
             "QWidget#skrita_brush_properties_basic,QWidget#skrita_brush_properties_advanced { background:#ededec; }"
             "QWidget#skrita_brush_properties_engine { background:#ededec; }"
             "QListView { color:#45484a;background:#f7f7f6;selection-background-color:#d3e3ed;selection-color:#303a40; }"
-            "QSlider::groove:horizontal { background:#c9cecf;height:4px;border-radius:2px; }"
-            "QSlider::handle:horizontal { background:#7f9db0;border:1px solid #597a90;width:15px;margin:-7px 0;border-radius:3px; }"));
+            "QSlider::groove:horizontal { background:#c9cecf;height:4px;border-radius:0px; }"
+            "QSlider::handle:horizontal { background:#7f9db0;border:1px solid #597a90;width:15px;margin:-7px 0;border-radius:0px; }"));
         auto *layout = new QVBoxLayout(this);
         layout->setContentsMargins(10, 8, 10, 10);
         layout->setSpacing(8);
@@ -206,7 +206,17 @@ public:
             m_view = nullptr;
         });
         connect(resources(), &KisCanvasResourceProvider::sigPaintOpPresetChanged, this, [this](KisPaintOpPresetSP) { bindContext(); });
-        connect(resources(), &KisCanvasResourceProvider::sigNodeChanged, this, [this](KisNodeSP) { bindContext(); });
+        connect(resources(), &KisCanvasResourceProvider::sigNodeChanged, this, [this](KisNodeSP) {
+            if (isVisible() && m_engine && usable() && m_preset == resources()->currentPreset()) {
+                cancelControl();
+                discardTyping();
+                resetScratch();
+                syncBasic();
+                queueEngineRead();
+            } else if (isVisible() || m_engine) {
+                bindContext();
+            }
+        });
         connect(resources()->resourceManager(), &KoCanvasResourceProvider::canvasResourceChanged, this,
                 [this](int key, const QVariant &) {
             if (key == KoCanvasResource::Size || key == KoCanvasResource::Opacity || key == KoCanvasResource::Flow) {
@@ -231,7 +241,7 @@ public:
     {
         if (!m_workspace || !m_workspace->isActive() || !m_view) return;
         m_previousFocus = QApplication::focusWidget();
-        bindContext();
+        bindContext(true);
         fitPanel(m_tabs->currentIndex() == 1);
         if (!m_placed) {
             move(qMax(0, (parentWidget()->width() - width()) / 2), 58);
@@ -325,7 +335,7 @@ private:
         if (!m_scratch) return;
         m_scratch->resetState();
     }
-    void bindContext()
+    void bindContext(bool opening = false)
     {
         if (m_binding) return;
         m_binding = true;
@@ -347,7 +357,10 @@ private:
         syncBasic();
         m_previewNote->setText(tr("Draw here with the current foreground color.\nPreview marks do not change the document."));
         if (m_scratch) m_scratch->setEnabled(usable());
-        if (usable()) ensureEngine();
+        // A node activation can emit several resource changes. Constructing
+        // the native settings UI for a hidden panel stalls every layer edit.
+        // openPanel binds before show() so its scratchpad is ready immediately.
+        if ((opening || isVisible()) && usable()) ensureEngine();
         else m_engineNote->setText(tr("The selected brush engine supplies its own settings."));
         m_binding = false;
     }

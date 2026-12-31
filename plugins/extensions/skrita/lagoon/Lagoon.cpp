@@ -2,6 +2,8 @@
 #include "Lagoon.h"
 #include "../brushes/PaletteStyle.h"
 #include <QRegion>
+#include <QCursor>
+#include <QTimer>
 #include "Gesture.h"
 #include "../SkritaWorkspace.h"
 #include <KisViewManager.h>
@@ -29,7 +31,13 @@ public:
         : QWidget(workspace->overlayParent()), ws(workspace), vm(view), hooks(std::move(hooks)) {
         setFocusPolicy(Qt::StrongFocus);
         setAccessibleName(tr("Lagoon: canvas commands"));
-        setToolTip(tr("Press and drag to a command; click to pin. Escape cancels."));
+        setToolTip(tr("Canvas commands: hover or approach with the pen to open. Tap or press Space, then choose a command. Move away to close; Escape cancels."));
+        setMouseTracking(true);
+        leaveTimer.setSingleShot(true);
+        leaveTimer.setInterval(180);
+        connect(&leaveTimer, &QTimer::timeout, this, [this] {
+            if (!down && !keyboardOpen) finish();
+        });
         setAttribute(Qt::WA_NoMousePropagation);
         setAttribute(Qt::WA_AcceptTouchEvents, false); // Native touch navigation remains untouched.
         qApp->installEventFilter(this);
@@ -58,7 +66,8 @@ private:
     QPointer<QWidget> oldFocus;
     SkritaLagoonHooks hooks;
     bool pinned = false, down = false, pen = false, tombstone = false, tombstonePen = false;
-    bool releasing = false;
+    bool releasing = false, keyboardOpen = false;
+    QTimer leaveTimer;
     QElapsedTimer lastTablet;
     qint64 pointer = 0, deadPointer = 0;
     int selected = -1, drag = -1;
@@ -67,7 +76,7 @@ private:
     KoZoomMode::Mode startZoomMode = KoZoomMode::ZOOM_CONSTANT;
     QPointF startCenter;
     QPointer<KisCanvasController> dragController;
-    const std::array<QString, 6> labels = {{tr("Favourites"), tr("Layers"), tr("Colour"), tr("Brush controls"), tr("Undo"), tr("Navigate")}};
+    const std::array<QString, 6> labels = {{tr("Brush palette"), tr("Layers"), tr("Colour"), tr("Brush controls"), tr("Undo"), tr("Navigate")}};
     KisCanvasController *controller() const {
         return vm && vm->canvasBase() ? dynamic_cast<KisCanvasController *>(vm->canvasBase()->canvasController()) : nullptr;
     }
@@ -86,15 +95,24 @@ private:
         default: return false;
         }
     }
+    bool checked(int i) const {
+        if (!parentWidget()) return false;
+        const QString name = i == 0 ? QStringLiteral("skrita_overlay_favourites") :
+                             i == 1 ? QStringLiteral("skrita_overlay_layers") :
+                             i == 2 ? QStringLiteral("skrita_colour_selector") :
+                             i == 3 ? QStringLiteral("skrita_overlay_brush_puck") : QString();
+        auto *widget = name.isEmpty() ? nullptr : parentWidget()->findChild<QWidget *>(name);
+        return widget && widget->isVisible();
+    }
     QPointF origin() const { return QPointF(36, height() - 36); }
     bool rows() const { return width() < 420 || height() < 340; }
-    QRect row(int i) const { return QRect(8, height() - 72 - (6-i)*44, 180, 44); }
-    QRect nav(int i) const { return QRect(8, height() - 72 - (4-i)*44, 180, 44); }
+    QRect row(int i) const { return QRect(8, height() - 72 - (6-i)*44, 200, 44); }
+    QRect nav(int i) const { return QRect(8, height() - 72 - (4-i)*44, 200, 44); }
     QRect label(int i) const {
         // Nonoverlapping 44-DIP labels; their full rectangles are selectable.
         static const int x[] = {210, 210, 158, 106, 54, 8};
         static const int y[] = {44, 90, 136, 182, 228, 274};
-        return QRect(x[i], height() - y[i] - 22, 148, 44);
+        return QRect(x[i], height() - y[i] - 22, 168, 44);
     }
     int hit(QPointF p) const {
         for (int i = 0; i < 6; ++i)
@@ -102,27 +120,53 @@ private:
         if (rows()) return -1;
         const auto d = p - origin(); return SkritaLagoon::sector(d.x(), d.y());
     }
+    QRegion interactionRegion() const {
+        const QPoint c = origin().toPoint();
+        QRegion region(QRect(c.x()-26,c.y()-26,52,52), QRegion::Ellipse);
+        if (mode == Closed) return region;
+        // Only visible controls and the short route from the hub receive input.
+        // The rest of the canvas and neighbouring palettes remain clickable.
+        if (mode == Navigation || rows()) {
+            const int count = mode == Navigation ? 4 : 6;
+            for (int i = 0; i < count; ++i) region |= QRegion(mode == Navigation ? nav(i) : row(i));
+            region |= QRegion(QRect(c.x()-12, height()-76,24,40));
+        } else {
+            QRegion fan(QRect(c.x()-196,c.y()-196,392,392),QRegion::Ellipse);
+            fan &= QRegion(QRect(c.x(),c.y()-196,197,197));
+            region |= fan;
+            for (int i = 0; i < 6; ++i) region |= QRegion(label(i));
+        }
+        return region;
+    }
     void place() {
         if (!parentWidget()) return;
-        if (mode == Closed) {
-            setGeometry(0, std::max(0, parentWidget()->height()-232),232,232);
-            const QPoint c=origin().toPoint();
-            QRegion ring(QRect(c.x()-190,c.y()-190,380,380),QRegion::Ellipse);
-            ring-=QRegion(QRect(c.x()-120,c.y()-120,240,240),QRegion::Ellipse);
-            ring&=QRegion(QRect(c.x(),0,width()-c.x(),c.y()+1));
-            ring|=QRegion(QRect(c.x()-26,c.y()-26,52,52),QRegion::Ellipse);
-            setMask(ring);
-        } else { clearMask();setGeometry(parentWidget()->rect()); }
+        if (mode == Closed) setGeometry(0, std::max(0, parentWidget()->height()-72),72,72);
+        else setGeometry(parentWidget()->rect());
+        setMask(interactionRegion());
         update();
     }
-    void open(Mode next) {
-        if (mode == Closed) oldFocus = QApplication::focusWidget();
-        mode = next; selected = -1; place(); raise(); setFocus(Qt::OtherFocusReason);
+    void open(Mode next, bool takeFocus = true) {
+        leaveTimer.stop();
+        if (takeFocus && !oldFocus && QApplication::focusWidget() != this) oldFocus = QApplication::focusWidget();
+        mode = next; selected = -1; place(); raise();
+        if (takeFocus) setFocus(Qt::OtherFocusReason);
     }
     void finish() {
+        leaveTimer.stop(); keyboardOpen = false;
         mode = Closed; pinned = false; selected = -1; place();
         if (oldFocus && oldFocus->isVisible()) oldFocus->setFocus(Qt::OtherFocusReason);
         oldFocus.clear();
+    }
+    void hover(QPoint global) {
+        if (down || keyboardOpen || !isVisible() || !ws || !ws->isActive()) return;
+        const QPoint local = mapFromGlobal(global);
+        const auto delta = local - origin();
+        const bool inside = mode == Closed ? SkritaLagoon::hub(delta.x(),delta.y()) : interactionRegion().contains(local);
+        if (inside) {
+            leaveTimer.stop();
+            if (mode == Closed) open(Fan, false);
+            if (mode == Fan) { selected = hit(mapFromGlobal(global)); update(); }
+        } else if (mode != Closed && !leaveTimer.isActive()) leaveTimer.start();
     }
     void releaseCapture() {
         releasing = true;
@@ -156,6 +200,10 @@ private:
     }
     void press(QPointF p, bool tablet, qint64 id) {
         if (down || !ws || !ws->isActive()) return;
+        leaveTimer.stop(); keyboardOpen = false;
+        if (QApplication::focusWidget() != this) {
+            oldFocus = QApplication::focusWidget(); setFocus(Qt::OtherFocusReason);
+        }
         tombstone = false; down = true; pen = tablet; pointer = id;
         start = last = mapToParent(p.toPoint()); maxDistance = 0;
         if (mode == Closed) { open(Fan); pinned = false; }
@@ -205,11 +253,24 @@ private:
     }
     bool eventFilter(QObject *watched, QEvent *e) override {
         if (watched == parentWidget() && e->type() == QEvent::Resize) { cancel(); place(); }
+        if (e->type() == QEvent::TabletLeaveProximity && !down && mode != Closed) finish();
         if (e->type() == QEvent::ApplicationDeactivate ||
             (watched == window() && (e->type() == QEvent::WindowDeactivate || e->type() == QEvent::ScreenChangeInternal))) cancel();
         auto *receiver = qobject_cast<QWidget *>(watched);
         const bool sameWindow = receiver && receiver->window() == window();
         if (!sameWindow) return QWidget::eventFilter(watched, e);
+        if (tombstone && (e->type() == QEvent::TabletPress ||
+            (e->type() == QEvent::MouseButtonPress && static_cast<QMouseEvent *>(e)->source() == Qt::MouseEventNotSynthesized))) tombstone = false;
+        if (!down && e->type() == QEvent::MouseMove) {
+            auto *m = static_cast<QMouseEvent *>(e);
+            if (m->buttons() == Qt::NoButton) hover(m->globalPos());
+        }
+        if (!down && e->type() == QEvent::TabletMove) {
+            auto *t = static_cast<QTabletEvent *>(e);
+            if (t->buttons() == Qt::NoButton && t->pressure() == 0) hover(t->globalPos());
+        }
+        if (!down && mode != Closed && watched != this &&
+            (e->type() == QEvent::MouseButtonPress || e->type() == QEvent::TabletPress)) finish();
         if (down && watched != this &&
             (e->type() == QEvent::TabletMove || e->type() == QEvent::TabletRelease)) {
             auto *t = static_cast<QTabletEvent *>(e);
@@ -236,12 +297,20 @@ private:
         return QWidget::eventFilter(watched, e);
     }
     bool event(QEvent *e) override {
+        if (e->type() == QEvent::Show ||
+            (mode == Closed && (e->type() == QEvent::Resize || e->type() == QEvent::Move) && parentWidget() &&
+             geometry() != QRect(0,std::max(0,parentWidget()->height()-72),72,72)))
+            QTimer::singleShot(0, this, [this] { place(); });
+        if (e->type() == QEvent::FocusOut && !down && mode != Closed) { oldFocus.clear(); finish(); }
+        if (e->type() == QEvent::Enter && QApplication::mouseButtons() == Qt::NoButton) hover(QCursor::pos());
+        if (e->type() == QEvent::Leave && !down && !keyboardOpen) leaveTimer.start();
         if (e->type() == QEvent::UngrabMouse && down && !releasing) cancel();
         if (e->type() == QEvent::Hide && mode != Closed) cancel();
         if (e->type() == QEvent::TabletPress || e->type() == QEvent::TabletMove || e->type() == QEvent::TabletRelease) {
             auto *t = static_cast<QTabletEvent *>(e);
             lastTablet.restart();
-            if (e->type() == QEvent::TabletPress && t->button() == Qt::LeftButton) press(t->posF(), true, t->uniqueId());
+            if (e->type() == QEvent::TabletPress && t->button() == Qt::LeftButton && !(t->buttons() & ~Qt::LeftButton)) press(t->posF(), true, t->uniqueId());
+            else if (e->type() == QEvent::TabletMove && !down && t->buttons() == Qt::NoButton) hover(t->globalPos());
             else if (down && pen && pointer == t->uniqueId()) {
                 QPointF p = mapToParent(t->pos());
                 if (e->type() == QEvent::TabletRelease && t->button() == Qt::LeftButton) release(p);
@@ -252,7 +321,7 @@ private:
         return QWidget::event(e);
     }
     void mousePressEvent(QMouseEvent *e) override {
-        if (e->button() == Qt::LeftButton && !down) press(e->localPos(), false, 0);
+        if (e->button() == Qt::LeftButton && e->buttons() == Qt::LeftButton && !down) press(e->localPos(), false, 0);
         e->accept();
     }
     void mouseMoveEvent(QMouseEvent *e) override {
@@ -266,11 +335,12 @@ private:
     void keyPressEvent(QKeyEvent *e) override {
         if (e->key() == Qt::Key_Escape) { cancel(); e->accept(); return; }
         if (e->key() == Qt::Key_Return || e->key() == Qt::Key_Enter || e->key() == Qt::Key_Space) {
-            if (mode == Closed) { open(Fan); pinned = true; }
+            if (mode == Closed) { open(Fan); pinned = true; keyboardOpen = true; }
             else if (mode == Fan && !down) dispatch(selected);
             e->accept(); return;
         }
         if (mode == Fan && !down && (e->key() == Qt::Key_Left || e->key() == Qt::Key_Up || e->key() == Qt::Key_Right || e->key() == Qt::Key_Down)) {
+            keyboardOpen = true; leaveTimer.stop();
             const int step = (e->key() == Qt::Key_Left || e->key() == Qt::Key_Up) ? -1 : 1;
             for (int n = 0; n < 6; ++n) { selected = (selected + step + 6) % 6; if (enabled(selected)) break; }
             update(); e->accept(); return;
@@ -282,25 +352,15 @@ private:
         QFont f = font(); f.setPixelSize(std::max(12, f.pixelSize())); p.setFont(f);
         if (mode == Closed) {
             const auto o=origin();
-            QPainterPath arc;arc.moveTo(o+QPointF(120,0));arc.lineTo(o+QPointF(190,0));
-            arc.arcTo(QRectF(o.x()-190,o.y()-190,380,380),0,90);
-            arc.lineTo(o+QPointF(0,-120));arc.arcTo(QRectF(o.x()-120,o.y()-120,240,240),90,-90);arc.closeSubpath();
-            p.setPen(QColor("#b3b7b7"));p.setBrush(QColor("#efefee"));p.drawPath(arc);
-            const SkritaVisual::Symbol symbols[]={SkritaVisual::Brush,SkritaVisual::Layers,SkritaVisual::Colour,SkritaVisual::Controls,SkritaVisual::Undo,SkritaVisual::Navigate};
-            for(int i=0;i<6;++i) {
-                const double a=(i*15+7.5)*std::acos(-1.0)/180;
-                const QPointF c=o+QPointF(156*std::cos(a),-156*std::sin(a));
-                SkritaVisual::draw(p,symbols[i],QRectF(c.x()-12,c.y()-12,24,24),enabled(i)?QColor("#585b5d"):QColor("#a5aaaa"));
-            }
             SkritaVisual::puck(p,QRectF(o.x()-25,o.y()-25,50,50),hasFocus());
             SkritaVisual::draw(p,SkritaVisual::More,QRectF(o.x()-12,o.y()-12,24,24));
             return;
         }
         auto button = [&](QRect r, QString text, bool active, bool available) {
             p.setBrush(active ? QColor("#d3e3ed") : QColor("#efefee"));
-            p.setPen(active ? QColor("#7894a7") : QColor("#b4b7b7")); p.drawRoundedRect(r.adjusted(1,1,-1,-1), 5, 5);
+            p.setPen(active ? QColor("#7894a7") : QColor("#b4b7b7")); p.drawRect(r.adjusted(1,1,-1,-1));
             p.setPen(available ? QColor("#45484a") : QColor("#a0a5a5"));
-            p.drawText(r.adjusted(38,0,-4,0), Qt::AlignVCenter | Qt::AlignLeft, text);
+            p.drawText(r.adjusted(38,0,-26,0), Qt::AlignVCenter | Qt::AlignLeft, text);
         };
         if (mode == Navigation) {
             const QString names[] = {tr("Pan"), tr("Zoom"), tr("Rotate"), tr("Reset View")};
@@ -318,9 +378,16 @@ private:
             for(int i=0;i<6;++i) {
                 const QRect r=rows()?row(i):label(i);button(r,labels[i],selected==i,enabled(i));
                 SkritaVisual::draw(p,icons[i],QRectF(r.x()+8,r.y()+10,24,24),enabled(i)?QColor("#585b5d"):QColor("#a5aaaa"));
+                if (checked(i)) {
+                    const QPoint c(r.right()-15,r.center().y());
+                    p.setPen(QPen(QColor("#54788e"),2));p.setBrush(QColor("#d3e3ed"));p.drawRect(QRect(c.x()-7,c.y()-7,14,14));
+                    p.drawLine(c+QPoint(-4,0),c+QPoint(-1,3));p.drawLine(c+QPoint(-1,3),c+QPoint(5,-3));
+                }
             }
         }
-        p.setPen(QColor("#62696b")); p.drawText(QRect(8,height()-62,210,54), Qt::AlignVCenter, tr("Escape to cancel"));
+        const auto o = origin();
+        SkritaVisual::puck(p,QRectF(o.x()-25,o.y()-25,50,50),hasFocus());
+        SkritaVisual::draw(p,SkritaVisual::More,QRectF(o.x()-12,o.y()-12,24,24));
     }
 };
 }
@@ -328,7 +395,7 @@ QWidget *registerSkritaLagoon(SkritaWorkspace *workspace, KisViewManager *view, 
     if (!workspace || !workspace->overlayParent() || !view) return nullptr;
     auto *lagoon = new Lagoon(workspace, view, std::move(hooks));
     if (!workspace->registerOverlay(QStringLiteral("lagoon"), lagoon,
-            QRect(0, std::max(0, workspace->overlayParent()->height()-232),232,232))) {
+            QRect(0, std::max(0, workspace->overlayParent()->height()-72),72,72))) {
         delete lagoon; return nullptr;
     }
     return lagoon;

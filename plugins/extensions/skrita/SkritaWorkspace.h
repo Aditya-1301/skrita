@@ -57,6 +57,7 @@ private:
     void raiseOverlays();
     void checkShortcut();
     void clampOverlays();
+    void fitToolbar();
     void showOverlays();
     void exitCanvasOnly();
     QAction *nativeAction(const char *id) const;
@@ -70,6 +71,7 @@ private:
         QPointer<QWidget> widget;
         QRect defaults;
         bool visible = true;
+        QPointer<QAction> toggle;
     };
     QPointer<KisMainWindow> m_window;
     QPointer<QToolBar> m_toolbar;

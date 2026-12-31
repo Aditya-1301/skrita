@@ -18,6 +18,7 @@ protected:
     bool eventFilter(QObject *, QEvent *) override;
 private:
     SkritaColourPuck(SkritaWorkspace *, KisViewManager *);
+    bool commit();
     struct Private;
     Private *d;
 };

@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "SkritaWorkspace.h"
+#include "CanvasTools.h"
+#include "DocumentTools.h"
+#include "NewDrawing.h"
 #include "brushes/SkritaBrushPalette.h"
 #include "brushpuck/BrushPuck.h"
 #include "brushproperties/BrushProperties.h"
@@ -142,39 +145,46 @@ void SkritaWorkspace::initialize()
     m_toolbar->setStyleSheet(QStringLiteral(
         "QToolBar#skrita_compact_toolbar { background: #f1f1f1; color: #505050; border: 1px solid #bcbcbc; spacing: 2px; }"
         "QToolBar#skrita_compact_toolbar QLabel { color: #505050; }"
-        "QToolBar#skrita_compact_toolbar QToolButton { color: #505050; background: transparent; border: 1px solid transparent; border-radius: 3px; }"
+        "QToolBar#skrita_compact_toolbar QToolButton { color: #505050; background: transparent; border: 1px solid transparent; border-radius:0px; }"
         "QToolBar#skrita_compact_toolbar QToolButton:hover { background: #ffffff; border-color: #c4c4c4; }"
-        "QToolBar#skrita_compact_toolbar QToolButton:checked { background: #d6e6f5; border-color: #8aa9c4; }"));
+        "QToolBar#skrita_compact_toolbar QToolButton:checked { background: #c8e3fa; color:#123f69; border-color:#598dbd; border-bottom:3px solid #216ba6; }"));
     m_window->addToolBar(Qt::TopToolBarArea, m_toolbar);
+    // Reuse the native New action so Ctrl+N, File and the empty screen agree.
+    if (auto action = nativeAction("file_new")) {
+        if (disconnect(action, SIGNAL(triggered(bool)), m_window, SLOT(slotFileNew()))) {
+            connect(action, &QAction::triggered, this, [this] { Skrita::newDrawing(m_window); });
+        }
+    }
     auto file = new QToolButton(m_toolbar);
     file->setText(i18n("File"));
     file->setAccessibleName(i18n("File and workspace"));
     file->setToolTip(i18n("File and workspace"));
     file->setIcon(toolbarIcon(QStringLiteral("document-open")));
-    file->setToolButtonStyle(Qt::ToolButtonIconOnly);
+    file->setToolButtonStyle(Qt::ToolButtonTextOnly);
     file->setPopupMode(QToolButton::InstantPopup);
     auto menu = new QMenu(file);
     for (const char *id : {"file_new", "file_open", "file_save", "file_save_as", "file_export_file"}) {
         if (auto action = nativeAction(id)) menu->addAction(action);
     }
     menu->addSeparator();
+    addSkritaDocumentTools(menu, viewManager());
+    menu->addSeparator();
     m_reset->setIcon(koIcon("view-refresh"));
     menu->addAction(m_reset);
     file->setMenu(menu);
     m_toolbar->addWidget(file);
-    // Native export opens Krita's format chooser (including PNG) and keeps
-    // document conversion, options, error handling and save state upstream.
-    addNativeAction("file_export_file");
-    for (const char *id : {"edit_undo", "edit_redo", "KritaShape/KisToolBrush", "erase_action", "mirror_canvas"}) addNativeAction(id);
+    for (const char *id : {"edit_undo", "edit_redo", "KritaShape/KisToolBrush", "erase_action"}) addNativeAction(id);
     m_toolbar->addSeparator();
+    addSkritaCanvasTools(m_toolbar, viewManager());
     // Keep a compact insertion point for component toggles.
     // Layout reset remains reachable in the File menu.
     m_toolbar->addSeparator()->setObjectName(QStringLiteral("skrita_component_anchor"));
     m_title = new QLabel(m_toolbar);
     m_title->setMaximumWidth(160);
     m_title->setTextInteractionFlags(Qt::NoTextInteraction);
-    m_toolbar->addWidget(m_title);
-    for (auto button : m_toolbar->findChildren<QToolButton *>()) {
+    m_title->setMinimumWidth(0);
+    m_toolbar->addWidget(m_title)->setObjectName(QStringLiteral("skrita_document_title"));
+    for (auto button : m_toolbar->findChildren<QToolButton *>(QString(), Qt::FindDirectChildrenOnly)) {
         button->setMinimumSize(44, 44);
         button->setFocusPolicy(Qt::TabFocus); // Keyboard reachable, mouse keeps canvas focus.
     }
@@ -187,7 +197,7 @@ void SkritaWorkspace::initialize()
     m_emptyShell->setStyleSheet(QStringLiteral(
         "QWidget#skrita_empty_shell { background: #f1f1f1; color: #505050; }"
         "QWidget#skrita_empty_shell QLabel { color: #505050; background: transparent; }"
-        "QWidget#skrita_empty_shell QPushButton { background: #ffffff; color: #505050; border: 1px solid #bcbcbc; border-radius: 4px; padding: 12px 24px; }"
+        "QWidget#skrita_empty_shell QPushButton { background: #ffffff; color: #505050; border: 1px solid #bcbcbc; border-radius:0px; padding: 12px 24px; }"
         "QWidget#skrita_empty_shell QPushButton:hover { background: #e3edf7; }"));
     auto layout = new QVBoxLayout(m_emptyShell);
     layout->addStretch();
@@ -218,7 +228,7 @@ void SkritaWorkspace::initialize()
             }
             button->setPalette(palette);
             // Local selector/palette also survive the default dark theme.
-            button->setStyleSheet(QStringLiteral("QPushButton { color: #505050; background: #ffffff; border: 1px solid #bcbcbc; border-radius: 4px; padding: 12px 24px; } QPushButton:hover { background: #e3edf7; }"));
+            button->setStyleSheet(QStringLiteral("QPushButton { color: #505050; background: #ffffff; border: 1px solid #bcbcbc; border-radius:0px; padding: 12px 24px; } QPushButton:hover { background: #e3edf7; }"));
             connect(action, &QAction::changed, button, [button, action] { button->setEnabled(action->isEnabled()); });
             button->setObjectName(QStringLiteral("skrita_empty_") + QString::fromLatin1(id));
             button->setMinimumSize(132, 48);
@@ -259,6 +269,8 @@ void SkritaWorkspace::initialize()
     updateDocument();
     enterWorkspace();
     registerSkritaBrushProperties(this, viewManager());
+    m_toolbar->insertWidget(m_toolbar->findChild<QAction *>(QStringLiteral("skrita_component_anchor")),
+                            createSkritaCurrentBrushIndicator(this, viewManager(), m_toolbar));
     SkritaLagoonHooks hooks;
     if (auto *palette = createSkritaBrushPalette(this, viewManager())) {
         QPointer<QAction> action = palette->findChild<QAction *>(QStringLiteral("skrita_toggle_favourites"));
@@ -288,6 +300,7 @@ void SkritaWorkspace::initialize()
         }
     }
     registerSkritaLagoon(this, viewManager(), hooks);
+    fitToolbar();
     updateDocument();
 }
 
@@ -302,15 +315,28 @@ void SkritaWorkspace::addNativeAction(const char *id)
     if (auto action = nativeAction(id)) {
         m_toolbar->addAction(action);
         const QHash<QString, QString> icons = {
-            {QStringLiteral("file_export_file"), QStringLiteral("document-export")},
             {QStringLiteral("edit_undo"), QStringLiteral("edit-undo")},
             {QStringLiteral("edit_redo"), QStringLiteral("edit-redo")},
             {QStringLiteral("KritaShape/KisToolBrush"), QStringLiteral("krita_tool_freehand")},
-            {QStringLiteral("erase_action"), QStringLiteral("draw-eraser")},
-            {QStringLiteral("mirror_canvas"), QStringLiteral("mirror-view")}
+            {QStringLiteral("erase_action"), QStringLiteral("draw-eraser")}
         };
         setToolbarIcon(qobject_cast<QToolButton *>(m_toolbar->widgetForAction(action)), action,
                        icons.value(QString::fromLatin1(id)));
+        if (QString::fromLatin1(id) == QStringLiteral("KritaShape/KisToolBrush")) {
+            auto button = qobject_cast<QToolButton *>(m_toolbar->widgetForAction(action));
+            if (button) {
+                button->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+                const auto label = [this, button] {
+                    button->setCheckable(true);
+                    button->setChecked(viewManager() && viewManager()->toolManager()->activeToolId() == QStringLiteral("KritaShape/KisToolBrush"));
+                    button->setText(i18n("Draw"));
+                    button->setToolTip(i18n("Draw freehand with the current brush (B)"));
+                };
+                label();
+                connect(action, &QAction::changed, button, label);
+                connect(viewManager()->toolManager(), &KoToolManager::changedTool, button, label);
+            }
+        }
     }
     else qWarning() << "Skrita: native action unavailable:" << id;
 }
@@ -474,6 +500,12 @@ void SkritaWorkspace::updateEmptyShell()
         }
     }
     m_showingDocument = !empty;
+    for (const auto &overlay : m_overlays) {
+        if (overlay.toggle) {
+            overlay.toggle->setEnabled(!empty);
+            overlay.toggle->setChecked(!empty && overlay.widget && !overlay.widget->isHidden());
+        }
+    }
     // Resolve responsive defaults at document entry, not at the undersized
     // welcome/startup geometry. Explicit saved preferences still win.
     if (enteringDocument) showOverlays();
@@ -530,7 +562,7 @@ bool SkritaWorkspace::registerOverlay(const QString &id, QWidget *widget, const 
     if (!m_initialized || id.isEmpty() || !widget || m_overlays.contains(id) || !defaults.isValid()) return false;
     widget->setParent(overlayParent(), Qt::Widget);
     widget->setObjectName(QStringLiteral("skrita_overlay_") + id);
-    m_overlays.insert(id, Overlay{widget, defaults, true});
+    m_overlays.insert(id, Overlay{widget, defaults, true, toggle});
     m_overlayOrder.append(id);
     if (toggle) {
         m_toolbar->insertAction(m_toolbar->findChild<QAction *>(QStringLiteral("skrita_component_anchor")), toggle);
@@ -538,10 +570,16 @@ bool SkritaWorkspace::registerOverlay(const QString &id, QWidget *widget, const 
         if (button) {
             button->setMinimumSize(44, 44);
             button->setFocusPolicy(Qt::TabFocus);
-            const QString icon = id == QStringLiteral("layers") ? QStringLiteral("duplicatelayer") :
-                                 id == QStringLiteral("favourites") ? QStringLiteral("brush_preset_1") :
-                                 QStringLiteral("paintop_settings_01");
-            setToolbarIcon(button, toggle, icon);
+            const bool brushes = id == QStringLiteral("favourites");
+            const bool layers = id == QStringLiteral("layers");
+            toggle->setCheckable(true);
+            toggle->setText(brushes ? i18n("Brushes") : layers ? i18n("Layers") : i18n("Size + Colour"));
+            toggle->setToolTip(brushes ? i18n("Show or hide the brush palette") :
+                               layers ? i18n("Show or hide the layer editor") :
+                               i18n("Show or hide the two circular controls for brush size, opacity and colour"));
+            button->setToolButtonStyle(Qt::ToolButtonTextOnly);
+            button->setAccessibleName(toggle->text());
+            button->setMinimumWidth(button->fontMetrics().horizontalAdvance(toggle->text()) + 18);
         }
         connect(toggle, &QAction::triggered, this, [this, id](bool) {
             auto &overlay = m_overlays[id];
@@ -561,7 +599,9 @@ void SkritaWorkspace::saveOverlay(const QString &id)
 {
     auto it = m_overlays.find(id);
     if (!m_active || !m_showingDocument || it == m_overlays.end() || !it->widget) return;
-    if (m_showingDocument) it->visible = !it->widget->isHidden();
+    it->visible = !it->widget->isHidden();
+    if (id == QStringLiteral("favourites") && it->visible) clampOverlays();
+    if (it->toggle) it->toggle->setChecked(m_showingDocument && it->visible);
     QScopedPointer<QSettings> cfg(settings(nullptr));
     cfg->setValue("overlays/" + id + "/geometry", it->widget->geometry());
     cfg->setValue("overlays/" + id + "/visible", it->visible);
@@ -581,7 +621,7 @@ void SkritaWorkspace::showOverlays()
         const bool favourites = it.key() == QStringLiteral("favourites");
         QRect initial = it->defaults;
         if (layers) {
-            initial.setWidth(width < 1100 ? 200 : 232);
+            initial.setWidth(width < 1100 ? 240 : 260);
             initial.moveLeft(qMax(0, width - initial.width() - 16));
         }
         const QRect saved = cfg->value("overlays/" + it.key() + "/geometry", initial).toRect();
@@ -603,12 +643,36 @@ void SkritaWorkspace::clampOverlays()
     for (const auto &overlay : m_overlays) {
         if (!overlay.widget) continue;
         QSize size = overlay.widget->size().boundedTo(bounds.size());
+        if (overlay.widget->objectName() == QStringLiteral("skrita_overlay_favourites") &&
+            overlay.widget->x() < 60 && bounds.height() >= 420) {
+            // Keep the collapsed lagoon clear of the palette's bottom controls.
+            size.setHeight(qMin(size.height(), bounds.height() - 60));
+        }
         if (overlay.widget->objectName() == QStringLiteral("skrita_overlay_layers")) {
-            size.setWidth(qMin(bounds.width(), bounds.width() < 1100 ? 200 : 232));
+            size.setWidth(qMin(bounds.width(), bounds.width() < 1100 ? 240 : 260));
         }
         QPoint position(qBound(0, overlay.widget->x(), qMax(0, bounds.width() - size.width())),
                         qBound(0, overlay.widget->y(), qMax(0, bounds.height() - size.height())));
+        if (overlay.widget->objectName() == QStringLiteral("skrita_overlay_favourites") && position.x() < 60)
+            position.setY(qBound(0, position.y(), qMax(0, bounds.height() - size.height() - 60)));
         overlay.widget->setGeometry(QRect(position, size));
+    }
+
+    // Older profiles place the pucks inside the wider palette. Also leave
+    // the palette grip accessible after resizing it over either puck.
+    const auto palette = m_overlays.value(QStringLiteral("favourites")).widget;
+    if (!palette || palette->isHidden()) return;
+    QRect occupied = palette->geometry();
+    for (const auto &id : {QStringLiteral("brush_puck"), QStringLiteral("colour_puck")}) {
+        const auto puck = m_overlays.value(id).widget;
+        if (!puck || puck->isHidden()) continue;
+        if (occupied.intersects(puck->geometry())) {
+            const int right = occupied.right() + 13;
+            const int left = occupied.left() - 12 - puck->width();
+            if (right + puck->width() <= bounds.width()) puck->move(right, puck->y());
+            else if (left >= 0) puck->move(left, puck->y());
+            occupied = occupied.united(puck->geometry());
+        }
     }
 }
 
@@ -622,15 +686,41 @@ void SkritaWorkspace::resetLayout()
     Q_EMIT layoutReset();
 }
 
+void SkritaWorkspace::fitToolbar()
+{
+    if (!m_toolbar) return;
+    const bool compact = m_toolbar->width() < 1080;
+    if (auto title = m_toolbar->findChild<QAction *>(QStringLiteral("skrita_document_title")))
+        title->setVisible(m_toolbar->width() >= 1200);
+    if (auto indicator = m_toolbar->findChild<QToolButton *>(QStringLiteral("skrita_current_brush_indicator"))) {
+        indicator->setToolButtonStyle(compact ? Qt::ToolButtonIconOnly : Qt::ToolButtonTextBesideIcon);
+        indicator->setMinimumWidth(compact ? 44 : 148);
+        indicator->setMaximumWidth(compact ? 44 : 240);
+    }
+    if (auto action = nativeAction("KritaShape/KisToolBrush")) {
+        if (auto draw = qobject_cast<QToolButton *>(m_toolbar->widgetForAction(action)))
+            draw->setToolButtonStyle(compact ? Qt::ToolButtonIconOnly : Qt::ToolButtonTextBesideIcon);
+    }
+    if (auto action = m_overlays.value(QStringLiteral("brush_puck")).toggle) {
+        action->setText(compact ? i18n("Pucks") : i18n("Size + Colour"));
+        if (auto button = m_toolbar->widgetForAction(action))
+            button->setMinimumWidth(button->fontMetrics().horizontalAdvance(action->text()) + 14);
+    }
+    auto group = m_toolbar->findChild<QWidget *>(QStringLiteral("skrita_canvas_tools"));
+    if (auto controls = dynamic_cast<SkritaCanvasToolsDetail::Controls *>(group)) controls->setCompact(compact);
+}
+
 bool SkritaWorkspace::eventFilter(QObject *watched, QEvent *event)
 {
+    if (watched == m_toolbar && event->type() == QEvent::Resize) fitToolbar();
     if (watched == m_window && event->type() == QEvent::Show) {
         initialize();
         refreshWorkspace();
     }
     if (m_active && (event->type() == QEvent::ApplicationDeactivate ||
                     (watched == m_window && event->type() == QEvent::WindowDeactivate))) Q_EMIT cancelInteractions();
-    if (m_active && !m_changingWorkspace) {
+    if (m_active && !m_changingWorkspace &&
+        (event->type() == QEvent::Show || event->type() == QEvent::ZOrderChange)) {
         auto widget = qobject_cast<QWidget *>(watched);
         if (widget && (widget->window() == m_window || widget->parentWidget() == m_window) &&
             ((event->type() == QEvent::Show &&

@@ -14,16 +14,42 @@ semantics rather than relabeling it as Sketchbook's clipping mask.
 
 ## Controls
 
-The regular page keeps native 48-pixel thumbnails, 64-pixel rows, names,
-selection, nested groups/masks, the explicit hidden label and native internal
-move validation. Add paint layer, delete and duplicate stay in the compact
-button row. The actions menu also provides raise, lower, rename and visibility.
+The regular page keeps native thumbnails, names, selection, nested groups/masks,
+the explicit hidden label and native internal move validation. Rows are 84 pixels
+high, with a 44-pixel preview generated from the native 48-pixel thumbnail cache.
+Each row has eye, padlock, alpha-inheritance, transparency-lock and colour-label
+controls. Checked controls have a highlighted square background; unsupported
+alpha controls are disabled. The eye has a slash when hidden. Tooltips name the
+two different alpha operations without changing Krita's semantics.
+
+Add paint layer, **Delete layer** (a trash can) and duplicate stay in the compact
+button row. A labelled **New group** button sits in the header. The actions menu
+also provides New empty group, Group selected layer, Ungroup, raise, lower,
+rename, visibility, merge and colour labels. Deletion remains enabled for the
+last layer: Krita's native safe-removal command creates an empty paint layer in
+the same undo operation. One Undo restores the removed final layer and removes
+that replacement. Missing documents, read-only documents and locked layers or
+parents disable trash with an explanatory tooltip and accessible description.
+
+The colour dot opens the native label palette directly; the same choices appear
+under Colour label in both menus. Native label indices are stored on the node,
+so KRA persistence and the standard docker see the same labels. Label changes
+use the document's native command adapter and undo stack. This editor labels
+only the explicitly selected node; it does not silently relabel group children.
+
+Right-clicking a row selects and activates that exact native node before opening
+its menu. Empty tree space opens nothing. The menu contains an editable opacity
+percentage and slider, checked property actions, rename, reordering, grouping,
+duplication, merge, trash and colour labels. Context opacity commits target the
+originally clicked node and validate the current document and active selection.
+The palette and its embedded controls use square corners.
 
 Opacity is available on both pages: a 44-pixel-high absolute-position slider
 with a 24-pixel handle and an editable 0–100 percent field. A tap/drag changes
 the displayed percent and commits one native opacity command on release.
 Keyboard/wheel slider changes and completed percent edits use the same native
-command path. Undo immediately refreshes both controls. Unchanged percent
+command path. Spin-box arrows are painted explicitly so platform-theme image
+assets cannot hide them; an arrow click commits immediately. Undo immediately refreshes both controls. Unchanged percent
 fields do not submit a command on focus loss. Escape, capture loss, workspace
 cancellation, document switches and active-node changes discard unfinished
 slider gestures. Slider drags do not preview canvas opacity before release.
@@ -37,8 +63,11 @@ The advanced page supplies:
 - **New group**, **Group selected layer**, **Ungroup**, context-named **Merge
   with layer below / Merge group**, **Duplicate layer** and **Delete layer**.
 
-Each structural button follows its native action's enabled state, with additional
-checks for group/ungroup and merge applicability. Locked nodes disable opacity,
+Structural buttons follow their native action's enabled state, with additional
+checks for group/ungroup and merge applicability. Trash validates the native
+node directly and uses `KisNodeManager::removeSingleNode`: the `remove_layer`
+action is owned by the stock layer docker and can retain a disabled or detached
+canvas gate when that docker is hidden. Locked nodes disable opacity,
 blend mode and alpha edits while remaining unlockable and visibility-toggleable.
 Ordinary masks disable opacity/blend mode; native colorize-mask support is
 preserved. Pass-through groups disable blend selection. Missing alpha properties
@@ -53,8 +82,8 @@ to the displayed active node so an unrelated prior native multi-selection is
 never used implicitly.
 
 The advanced page has its own scroll area, light palette and native blend-popup
-palette. It does not force horizontal scrolling at the parent's 200/232-pixel
-responsive widths. The default geometry is 232 × 540 logical pixels; the parent
+palette. It does not force horizontal scrolling at the shell's 240/260-pixel
+responsive widths. The default geometry is 260 × 540 logical pixels. The shell
 continues to clamp placement/size to the available drawing area. Saved geometry
 and visibility continue to be owned by the parent shell.
 
@@ -78,17 +107,54 @@ Opacity and blend mode use `KisNodeManager::setNodeOpacity` and
 `setNodeCompositeOp`. The four property rows use `trySetNodeProperties`, preserving
 the native property-command undo policy. Structural actions are
 `add_new_paint_layer`, `add_new_group_layer`, `create_quick_group`, `quick_ungroup`,
-`merge_layer`, `duplicatelayer` and `remove_layer`. Rename and internal drops use
+`merge_layer` and `duplicatelayer`; deletion uses `removeSingleNode` rather than
+the docker-owned `remove_layer` action. Rename and internal drops use
 the native node model. Undo/redo use Krita's existing stack.
 
 Document changes cancel editing/capture, detach the old model, destroy it before
-its selection adapter and bind the new document's shape controller. Every command
+its selection adapter and bind the new document's shape controller. Repeated
+activation/context notifications for the same document and image keep the
+existing model, selection and expanded groups. Every command
 validates both workspace and view-manager document identity. The transient drag
 node is cleared on release/cancellation; opacity signal observation uses a weak
 pointer and is disconnected when the selected node changes. Native model signals
 refresh properties and enabled state; opacity also follows `opacityChanged` to
 avoid delayed undo refresh. No canvas event forwarding or global recognizer is
 installed. Qt tablet-to-widget mouse synthesis remains the pen-input path.
+
+## Latency diagnosis and feedback integration
+
+The old delegate requested `BeginThumbnailRole + 48` while `KisNodeModel`'s
+thumbnail cache defaulted to 32. Reading the native implementation shows that
+mismatched sizes call `createPreferredThumbnail` synchronously on the GUI
+thread, including during repaints and layout. The new binding explicitly calls
+`setPreferredThumnalSize(48)` before installing the idle-task manager. The
+checkerboard/scaled preview is cached by QImage cache key with a bounded cache;
+size hints and nonpaint operations do not request thumbnails.
+
+Action changes and active-row model changes queue one control refresh per event
+loop. Changes to other rows do not rebuild the active controls. Blend-list
+validation runs only on the advanced page and when the composite operation's
+colour space changes; selecting an unchanged blend operation is also skipped.
+The model survives same-document reactivation. Native synchronized-event
+delivery and node-juggler undo/compression are preserved; this change does not
+force delivery, wait for image completion on the GUI thread, or shorten native
+timers. Profiling also identified the hidden Brush Properties panel rebuilding the
+native preset editor on node changes. It now creates the editor when opened and
+refreshes an existing visible editor on node changes. Compare click to tree row
+count change on the same document using continuations in the main event loop.
+
+`LayerExtras.h` supplies the sibling implementation's adjustments, filters,
+masks and canvas background. The palette calls global
+`addSkritaLayerExtras(menu, view)` for its persistent actions menu and each
+row context menu, and places `createSkritaBackgroundButton(this, view)` below
+the tree/page stack. The header needs to be present before the integrated build;
+it adds no separate moc/CMake source requirement.
+
+Reference behavior: official Sketchbook desktop [layer menu](https://help.sketchbook.com/docs/intro-to-layer-menu),
+[deletion](https://help.sketchbook.com/docs/deleting-layers),
+[grouping](https://help.sketchbook.com/docs/grouping-layers), and
+[colour labels](https://help.sketchbook.com/docs/visually-organizing-layers).
 
 ## Isolated Qt5 and Xvfb verification
 
@@ -104,6 +170,10 @@ The saved checks live under `plugins/extensions/skrita/layers/tests/`:
   application and requires a passing JSON report and normal exit. Teardown runs
   in a separate callback after native synchronized events have drained, then
   clears/closes only the disposable documents and closes the native windows.
+- `feedback.py`, called by `interaction.py`, adds pointer checks for labelled
+  group creation; trash with the docker action disabled; eye/lock/alpha controls;
+  native colour labels and undo; right-click selection/opacity; visible opacity
+  arrow stepping; native model retention; final-layer replacement and undo.
 - `interaction.py` drives the real widgets with Qt pointer/keyboard events and
   checks document state and native undo, plus the actual workspace flag, native
   dock visibility, menubar visibility and compact toolbar ownership.
@@ -157,6 +227,8 @@ The supplied failing binary reproduced zero rows/disabled 0% after a nested
 This diagnosis does not require a product-side timer, a forced synchronization
 flush, a replacement model, or edits to native document/selection state.
 
+The runtime results below are historical, from before the feedback changes.
+
 On 2026-12-31, the real Qt5 compile/link and all 64 Xvfb interaction checks
 passed in `skrita-layers-sprint1`, including the parent's updated Skrita-only
 shell. Verified: opening Advanced preserves `m_active == true`, no native dock
@@ -195,5 +267,5 @@ groups and a transparency mask. The separate lifecycle fixture adds single-layer
 round-trip and file-argument coverage; other color spaces/node families remain
 unexercised. The native blend selector provides its existing
 categorized list; the compact page does not expose editing the contents of
-filter/vector/mask nodes, pass-through toggling, color labels or multi-selection.
+filter/vector/mask nodes, pass-through toggling or multi-selection.
 These nodes remain native and are never automatically converted.

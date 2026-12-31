@@ -6,7 +6,7 @@ No Krita build, installed files, display server, or configuration is used.
 import pathlib, subprocess, sys, tempfile
 root = pathlib.Path(sys.argv[1]) if len(sys.argv) > 1 else pathlib.Path(__file__).resolve().parents[2]
 source = (root / 'plugins/extensions/skrita/brushes/SkritaBrushPalette.cpp').read_text()
-implementation = source[source.index('QPoint tabletPosition('):source.index('\nstruct Entry {')]
+implementation = source[source.index('QPoint tabletPosition('):source.index('\nclass CurrentBrushIndicator :')]
 puck_source = (root / 'plugins/extensions/skrita/brushpuck/BrushPuck.cpp').read_text()
 puck_filter = puck_source[puck_source.index('    bool eventFilter('):puck_source.index('    void keyPressEvent(')]
 # Only the routing methods are production code; resource/editor operations are spies.
@@ -25,6 +25,7 @@ public:
 ''' + puck_filter + '\n};\n'
 harness = r'''
 #include <QApplication>
+#include <QAction>
 #include <QToolButton>
 #include <QMouseEvent>
 #include <QTabletEvent>

@@ -4,6 +4,8 @@
 #include "../SkritaWorkspace.h"
 #include <KisViewManager.h>
 #include <KisResourceModel.h>
+#include <KisTagModel.h>
+#include <KisTagFilterResourceProxyModel.h>
 #include <KisResourceItemChooser.h>
 #include <KisResourceItemListView.h>
 #include <kactioncollection.h>
@@ -18,6 +20,7 @@
 #include <QComboBox>
 #include <QLineEdit>
 #include <QFile>
+#include <QFontMetrics>
 #include <QHBoxLayout>
 #include <QGridLayout>
 #include <QJsonArray>
@@ -26,7 +29,11 @@
 #include <QLabel>
 #include <QKeyEvent>
 #include <QHideEvent>
+#include <QShowEvent>
 #include <QScrollBar>
+#include <QResizeEvent>
+#include <QSignalBlocker>
+#include <QSet>
 #if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
 #include <QPointingDevice>
 #endif
@@ -69,6 +76,7 @@ public:
     ~ReleaseButton() override { qApp->removeEventFilter(this); oldFocus.clear(); movePreview = {}; moveFinished = {}; finish(false); }
     std::function<void(QPoint)> movePreview;
     std::function<void(bool)> moveFinished;
+    std::function<bool(QKeyEvent *)> keyAction;
     void cancel() {
         if (!owned || cancelled) return;
         cancelled = true; setDown(false);
@@ -90,6 +98,10 @@ protected:
         }
         if (e->type() == QEvent::TabletMove || e->type() == QEvent::TabletRelease) { e->accept(); return true; }
         return QToolButton::event(e);
+    }
+    void keyPressEvent(QKeyEvent *e) override {
+        if (keyAction && keyAction(e)) { e->accept(); return; }
+        QToolButton::keyPressEvent(e);
     }
     void mousePressEvent(QMouseEvent *e) override {
         if (e->source() != Qt::MouseEventNotSynthesized) { e->accept(); return; }
@@ -171,6 +183,54 @@ private:
     QPointer<QWidget> oldFocus;
 };
 
+// A toolbar-owned view of the native preset, independent of palette visibility.
+class CurrentBrushIndicator : public ReleaseButton {
+public:
+    CurrentBrushIndicator(SkritaWorkspace *workspace, KisViewManager *view, QWidget *parent)
+        : ReleaseButton(parent), ws(workspace), vm(view) {
+        setObjectName(QStringLiteral("skrita_current_brush_indicator"));
+        setAccessibleName(tr("Current brush"));
+        setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+        setIconSize(QSize(36, 36)); setMinimumWidth(148); setMaximumWidth(240);
+        setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
+        SkritaVisual::apply(this);
+        setStyleSheet(styleSheet() + QStringLiteral("QToolButton { border-radius:0; }"));
+        connect(vm->canvasResourceProvider(), &KisCanvasResourceProvider::sigPaintOpPresetChanged, this, [this] { refresh(); });
+        connect(vm->canvasResourceProvider(), &KisCanvasResourceProvider::sigEffectiveCompositeOpChanged, this, [this] { refresh(); });
+        connect(ws, &SkritaWorkspace::documentContextChanged, this, [this] { cancel(); refresh(); });
+        connect(ws, &SkritaWorkspace::workspaceActiveChanged, this, [this] { cancel(); refresh(); });
+        connect(ws, &SkritaWorkspace::cancelInteractions, this, [this] { cancel(); }, Qt::DirectConnection);
+        connect(this, &QToolButton::clicked, this, [this] {
+            if (!ws || !ws->isActive() || !ws->activeDocument()) return;
+            if (auto *action = propertiesAction()) if (action->isEnabled()) {
+                if (auto *library = ws->overlayParent()->findChild<QWidget *>(QStringLiteral("skrita_overlay_brush_library"))) library->hide();
+                action->trigger();
+            }
+        });
+        refresh();
+    }
+protected:
+    void resizeEvent(QResizeEvent *e) override { ReleaseButton::resizeEvent(e); refresh(); }
+private:
+    QAction *propertiesAction() const {
+        if (!vm) return nullptr;
+        if (vm->actionCollection()) if (auto *a = vm->actionCollection()->action(QStringLiteral("skrita_open_brush_properties"))) return a;
+        return window()->findChild<QAction *>(QStringLiteral("skrita_open_brush_properties"));
+    }
+    void refresh() {
+        const auto current = ws && ws->activeDocument() && vm ? vm->canvasResourceProvider()->currentPreset() : KisPaintOpPresetSP();
+        const QString name = current ? current->name() : tr("No current brush");
+        const QString mode = current && vm->canvasResourceProvider()->eraserMode() ? tr(" (Erase)") : QString();
+        setProperty("currentBrushName", name);
+        setAccessibleName(tr("Current brush: %1%2").arg(name, mode));
+        setText(fontMetrics().elidedText(name + mode, Qt::ElideRight, qMax(48, width() - 50)));
+        setIcon(current ? QIcon(QPixmap::fromImage(current->thumbnail())) : QIcon());
+        setToolTip(current ? tr("Current brush: %1%2\nClick for Brush Properties").arg(name, mode) : name);
+    }
+    QPointer<SkritaWorkspace> ws;
+    QPointer<KisViewManager> vm;
+};
+
 struct Entry {
     QJsonObject identity;
     KisPaintOpPresetSP preset;
@@ -181,16 +241,31 @@ class Palette : public QWidget {
 public:
     Palette(SkritaWorkspace *workspace, KisViewManager *view)
         : QWidget(workspace->overlayParent()), ws(workspace), vm(view),
-          model(new KisResourceModel(QStringLiteral("paintoppresets"), this)) {
+          model(new KisResourceModel(QStringLiteral("paintoppresets"), this)),
+          tagModel(new KisTagModel(QStringLiteral("paintoppresets"), this)),
+          categoryModel(new KisTagFilterResourceProxyModel(QStringLiteral("paintoppresets"), this)) {
         setWindowFlags(Qt::Widget);
-        setAccessibleName(tr("Favourite brushes"));
+        setAccessibleName(tr("Brush Palette"));
+        setMinimumSize(164, 400);
         SkritaVisual::apply(this);
+        setStyleSheet(styleSheet() + QStringLiteral(
+            "QToolButton,QLineEdit,QComboBox { border-radius:0; }"
+            "QToolButton:disabled { color:#929596;background:#e1e2e1;border-color:#c9cbca; }"
+            "QComboBox { color:#45484a;background:#f7f7f6;border:1px solid #b8bbbb;padding:3px; }"
+            "QComboBox QAbstractItemView { color:#45484a;background:#f7f7f6;selection-background-color:#d3e3ed; }"));
+        tagModel->setTagFilter(KisTagModel::ShowActiveTags);
+        tagModel->setStorageFilter(KisTagModel::ShowActiveStorages);
+        tagModel->sort(KisAllTagsModel::Name);
+        categoryModel->setResourceFilter(KisResourceModel::ShowActiveResources);
+        categoryModel->setStorageFilter(KisResourceModel::ShowActiveStorages);
+        pinnedTags = QSettings().value(QStringLiteral("skrita/brushes/pinnedTagsV1")).toStringList();
+        activeTagUrl = QSettings().value(QStringLiteral("skrita/brushes/activeTagV1")).toString();
         model->setResourceFilter(KisResourceModel::ShowActiveResources);
         model->setStorageFilter(KisResourceModel::ShowActiveStorages);
         auto *layout = new QVBoxLayout(this);
         layout->setContentsMargins(4, 3, 4, 3); layout->setSpacing(2);
         auto *header = new QHBoxLayout; header->setSpacing(0);
-        auto *grip = button(tr("Move favourites"), tr("Drag to move favourites"));
+        auto *grip = button(tr("Move Brush Palette"), tr("Drag to move Brush Palette"));
         grip->setIcon(SkritaVisual::icon(SkritaVisual::Grip));
         header->addWidget(grip);
         grip->movePreview = [this](QPoint delta) {
@@ -205,49 +280,118 @@ public:
             if (commit) ws->saveOverlay(QStringLiteral("favourites")); else move(moveStart);
             moving = false;
         };
-        auto *close = button(tr("Hide favourites"), tr("Hide favourites; reopen from toolbar"));
+        auto *close = button(tr("Hide Brush Palette"), tr("Hide Brush Palette; reopen with the Brush Palette toolbar button"));
         close->setIcon(SkritaVisual::icon(SkritaVisual::Close)); header->addWidget(close); layout->addLayout(header);
         connect(close, &QToolButton::clicked, this, [this] { hide(); ws->saveOverlay(QStringLiteral("favourites")); });
         libraryButton = button(tr("Brush Library"), tr("Browse all installed brushes, categories and search"));
         libraryButton->setObjectName(QStringLiteral("skrita_brush_library_button"));
         libraryButton->setIcon(SkritaVisual::icon(SkritaVisual::More));
-        libraryButton->setText(tr("Brush Library")); libraryButton->setToolButtonStyle(Qt::ToolButtonTextUnderIcon);
+        libraryButton->setText(tr("Brush Library")); libraryButton->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
         libraryButton->setCheckable(true); layout->addWidget(libraryButton);
         connect(libraryButton, &QToolButton::clicked, this, [this] {
             if (picker && picker->isVisible()) closeLibrary(); else openPicker(-1);
         });
-        auto *scroll = new QScrollArea(this); scroll->setWidgetResizable(true);
-        scroll->setFrameShape(QFrame::NoFrame);
-        scroll->setMinimumWidth(48);
+        auto *currentRow = new QHBoxLayout;
+        paletteThumbnail = new QLabel(this); paletteThumbnail->setFixedSize(40, 40);
+        paletteThumbnail->setObjectName(QStringLiteral("skrita_palette_current_thumbnail"));
+        paletteThumbnail->setAccessibleName(tr("Current brush preview")); currentRow->addWidget(paletteThumbnail);
+        paletteName = new QLabel(this); paletteName->setWordWrap(true); paletteName->setTextFormat(Qt::PlainText);
+        paletteName->setMinimumWidth(0); paletteName->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
+        paletteName->setFixedHeight(48); paletteName->setObjectName(QStringLiteral("skrita_palette_current_name"));
+        paletteName->setAccessibleName(tr("Current brush")); currentRow->addWidget(paletteName, 1); layout->addLayout(currentRow);
+        auto *setRow = new QHBoxLayout; setRow->setSpacing(2);
+        categoryChooser = new QComboBox(this); categoryChooser->setMinimumHeight(44);
+        categoryChooser->setMinimumWidth(0); categoryChooser->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
+        categoryChooser->setObjectName(QStringLiteral("skrita_brush_categories"));
+        categoryChooser->setAccessibleName(tr("Brush set"));
+        categoryChooser->setToolTip(tr("Browse favourites and installed Krita tag categories. Pinned categories appear first."));
+        setRow->addWidget(categoryChooser, 1);
+        pinCategory = button(tr("Pin category"), tr("Pin this Krita tag category beside favourites"));
+        pinCategory->setObjectName(QStringLiteral("skrita_pin_brush_category"));
+        pinCategory->setText(QStringLiteral("☆")); pinCategory->setCheckable(true); setRow->addWidget(pinCategory);
+        layout->addLayout(setRow);
+        connect(categoryChooser, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this](int index) {
+            activeTagUrl = categoryChooser->itemData(index).toString(); page = 0;
+            QSettings().setValue(QStringLiteral("skrita/brushes/activeTagV1"), activeTagUrl);
+            rebuildCategory(); sync();
+        });
+        connect(pinCategory, &QToolButton::clicked, this, [this] {
+            const auto tag = activeTagUrl.isEmpty() ? KisTagSP() : tagModel->tagForUrl(activeTagUrl);
+            if (!tag || tag->id() < 0) return;
+            if (pinnedTags.contains(activeTagUrl)) pinnedTags.removeAll(activeTagUrl); else pinnedTags.append(activeTagUrl);
+            QSettings().setValue(QStringLiteral("skrita/brushes/pinnedTagsV1"), pinnedTags);
+            refreshCategories(); sync();
+        });
+        auto *navigation = new QHBoxLayout; navigation->setSpacing(0);
+        previousPage = button(tr("Previous brushes"), tr("Previous page in this brush set"));
+        previousPage->setObjectName(QStringLiteral("skrita_brush_previous_page"));
+        previousPage->setIcon(SkritaVisual::icon(SkritaVisual::Up)); navigation->addWidget(previousPage);
+        pageLabel = new QLabel(this); pageLabel->setAlignment(Qt::AlignCenter);
+        pageLabel->setObjectName(QStringLiteral("skrita_brush_page")); navigation->addWidget(pageLabel, 1);
+        nextPage = button(tr("More brushes"), tr("Next page in this brush set"));
+        nextPage->setObjectName(QStringLiteral("skrita_brush_next_page"));
+        nextPage->setIcon(SkritaVisual::icon(SkritaVisual::Down)); navigation->addWidget(nextPage);
+        layout->addLayout(navigation);
+        connect(previousPage, &QToolButton::clicked, this, [this] { if (page > 0) --page; layoutTiles(); });
+        connect(nextPage, &QToolButton::clicked, this, [this] { if ((page + 1) * pageCapacity() < visibleEntries().size()) ++page; layoutTiles(); });
+        scroll = new QScrollArea(this); scroll->setWidgetResizable(true);
+        scroll->setFrameShape(QFrame::NoFrame); scroll->setMinimumHeight(50);
         scroll->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Expanding);
         scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
         scroll->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
-        // Explicit pen-accessible scrolling leaves all 48 DIP of tile width intact.
-        auto *up = button(tr("Previous brushes"), tr("Scroll favourites up")); up->setIcon(SkritaVisual::icon(SkritaVisual::Up)); layout->addWidget(up);
-        connect(up, &QToolButton::clicked, this, [scroll] { scroll->verticalScrollBar()->setValue(scroll->verticalScrollBar()->value() - 56); });
-        scroll->viewport()->setPalette(palette());scroll->viewport()->setBackgroundRole(QPalette::Window);scroll->viewport()->setAutoFillBackground(true);
-        auto *content = new QWidget(scroll);SkritaVisual::apply(content);content->setAutoFillBackground(true);
-        tiles = new QGridLayout(content); tiles->setContentsMargins(0, 0, 0, 0); tiles->setSpacing(2); tiles->setAlignment(Qt::AlignTop);
+        scroll->viewport()->setPalette(palette()); scroll->viewport()->setBackgroundRole(QPalette::Window); scroll->viewport()->setAutoFillBackground(true);
+        auto *content = new QWidget(scroll); SkritaVisual::apply(content); content->setAutoFillBackground(true);
+        content->setStyleSheet(content->styleSheet() + QStringLiteral("QToolButton { border-radius:0; } QToolButton:disabled { color:#929596; }"));
+        tiles = new QGridLayout(content); tiles->setContentsMargins(0, 0, 0, 0); tiles->setSpacing(2); tiles->setAlignment(Qt::AlignTop | Qt::AlignLeft);
+        emptySet = new QLabel(tr("No brushes in this category."), content); emptySet->setWordWrap(true); emptySet->hide();
         scroll->setWidget(content); layout->addWidget(scroll, 1);
-        auto *down = button(tr("More brushes"), tr("Scroll favourites down")); down->setIcon(SkritaVisual::icon(SkritaVisual::Down)); layout->addWidget(down);
-        connect(down, &QToolButton::clicked, this, [scroll] { scroll->verticalScrollBar()->setValue(scroll->verticalScrollBar()->value() + 56); });
         auto *footer = new QHBoxLayout; footer->setSpacing(0);
         auto *add = button(tr("Add brush"), tr("Add an installed brush to favourites")); add->setIcon(SkritaVisual::icon(SkritaVisual::Add)); footer->addWidget(add);
         connect(add, &QToolButton::clicked, this, [this] { openPicker(-1); });
         add->setToolTip(tr("Open Brush Library to add a favourite"));
-        auto *remove = button(tr("Remove brush"), tr("Remove selected favourite (resource is kept)")); remove->setIcon(SkritaVisual::icon(SkritaVisual::Remove)); footer->addWidget(remove); layout->addLayout(footer);
-        connect(remove, &QToolButton::clicked, this, [this] {
+        removeFavourite = button(tr("Remove brush"), tr("Remove selected favourite (resource is kept)")); removeFavourite->setIcon(SkritaVisual::icon(SkritaVisual::Remove)); footer->addWidget(removeFavourite); layout->addLayout(footer);
+        connect(removeFavourite, &QToolButton::clicked, this, [this] {
+            if (!activeTagUrl.isEmpty()) return;
             const int index = removalIndex >= 0 ? removalIndex : selectedIndex();
             if (index < 0 || index >= entries.size()) return;
             delete entries[index].tile; entries.removeAt(index);
-            for (int i=0;i<entries.size();++i) tiles->addWidget(entries[i].tile,i/2,i%2,Qt::AlignHCenter);
             removalIndex = -1; save(); sync();
         });
         propertiesButton = button(tr("Brush Properties"), tr("Open Brush Properties; click a selected brush again for the same controls"));
         propertiesButton->setObjectName(QStringLiteral("skrita_brush_properties_button"));
         propertiesButton->setIcon(SkritaVisual::icon(SkritaVisual::Controls));
         propertiesButton->setText(tr("Properties")); propertiesButton->setToolButtonStyle(Qt::ToolButtonTextUnderIcon);
-        layout->addWidget(propertiesButton);
+        auto *propertiesRow = new QHBoxLayout; propertiesRow->setSpacing(0);
+        propertiesButton->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+        propertiesRow->addWidget(propertiesButton, 1);
+        auto *resizeGrip = button(tr("Resize Brush Palette"), tr("Drag this corner to show more brushes. Arrow keys resize; Shift uses larger steps. Escape cancels a drag."));
+        resizeGrip->setObjectName(QStringLiteral("skrita_brush_resize_grip"));
+        resizeGrip->setCursor(Qt::SizeFDiagCursor);
+        QPixmap gripIcon(24, 24); gripIcon.fill(Qt::transparent);
+        { QPainter painter(&gripIcon); painter.setPen(QPen(QColor("#585b5d"), 2));
+          for (int n : {6, 12, 18}) painter.drawLine(22-n, 22, 22, 22-n); }
+        resizeGrip->setIcon(QIcon(gripIcon)); propertiesRow->addWidget(resizeGrip); layout->addLayout(propertiesRow);
+        resizeGrip->movePreview = [this](QPoint delta) {
+            if (!resizing) { resizeStart = geometry(); resizing = true; }
+            resizePalette(resizeStart.size() + QSize(delta.x(), delta.y()));
+        };
+        resizeGrip->moveFinished = [this](bool commit) {
+            if (!resizing) return;
+            if (commit) ws->saveOverlay(QStringLiteral("favourites")); else setGeometry(resizeStart);
+            resizing = false;
+        };
+        resizeGrip->keyAction = [this](QKeyEvent *event) {
+            const int step = event->modifiers().testFlag(Qt::ShiftModifier) ? 50 : 10;
+            QSize delta;
+            switch (event->key()) {
+            case Qt::Key_Left: delta = QSize(-step, 0); break;
+            case Qt::Key_Right: delta = QSize(step, 0); break;
+            case Qt::Key_Up: delta = QSize(0, -step); break;
+            case Qt::Key_Down: delta = QSize(0, step); break;
+            default: return false;
+            }
+            resizePalette(size() + delta); ws->saveOverlay(QStringLiteral("favourites")); return true;
+        };
         connect(propertiesButton, &QToolButton::clicked, this, [this] { openProperties(); });
 
         // Independent child overlay. Native chooser retains its tag/search/storage
@@ -257,7 +401,8 @@ public:
         // raise for the native canvas page taking focus above its overlays.
         picker->setObjectName(QStringLiteral("skrita_overlay_brush_library")); picker->setAccessibleName(tr("Brush Library"));
         picker->setStyleSheet(picker->styleSheet() + QStringLiteral(
-            "QComboBox { color:#45484a;background:#f7f7f6;border:1px solid #b8bbbb;border-radius:3px;padding:3px; }"
+            "QToolButton,QLineEdit { border-radius:0; }"
+            "QComboBox { color:#45484a;background:#f7f7f6;border:1px solid #b8bbbb;border-radius:0;padding:3px; }"
             "QComboBox QAbstractItemView { color:#45484a;background:#f7f7f6;selection-background-color:#d3e3ed;selection-color:#303a40; }"));
         auto *pickLayout = new QVBoxLayout(picker); pickLayout->setContentsMargins(8, 6, 8, 8);
         auto *libraryHeader = new QHBoxLayout;
@@ -266,11 +411,11 @@ public:
         auto *dismiss = button(tr("Close Brush Library"), tr("Close Brush Library"));
         dismiss->setIcon(SkritaVisual::icon(SkritaVisual::Close)); libraryHeader->addWidget(dismiss); pickLayout->addLayout(libraryHeader);
         connect(dismiss, &QToolButton::clicked, this, [this] { closeLibrary(); });
-        auto *currentRow = new QHBoxLayout;
+        auto *libraryCurrentRow = new QHBoxLayout;
         currentThumbnail = new QLabel(picker); currentThumbnail->setFixedSize(48, 48); currentThumbnail->setAccessibleName(tr("Current brush preview"));
-        currentRow->addWidget(currentThumbnail);
+        libraryCurrentRow->addWidget(currentThumbnail);
         currentName = new QLabel(picker); currentName->setWordWrap(true); currentName->setTextFormat(Qt::PlainText);
-        currentName->setAccessibleName(tr("Current brush")); currentRow->addWidget(currentName, 1); pickLayout->addLayout(currentRow);
+        currentName->setAccessibleName(tr("Current brush")); libraryCurrentRow->addWidget(currentName, 1); pickLayout->addLayout(libraryCurrentRow);
         libraryHint = new QLabel(tr("Click a brush to use it. Click it again or double-click for properties."), picker);
         libraryHint->setWordWrap(true); pickLayout->addWidget(libraryHint);
         chooser = new KisPresetChooser(picker); chooser->setObjectName(QStringLiteral("skrita_library_chooser"));
@@ -301,14 +446,36 @@ public:
         libraryProperties->setToolButtonStyle(Qt::ToolButtonTextBesideIcon); libraryFooter->addWidget(libraryProperties);
         connect(libraryProperties, &QToolButton::clicked, this, [this] { openProperties(); });
         pickLayout->addLayout(libraryFooter);
+        libraryPin = button(tr("Pin category to Palette"), tr("Show this complete Krita tag category in Brush Palette and keep it pinned beside favourites"));
+        libraryPin->setObjectName(QStringLiteral("skrita_pin_library_category"));
+        libraryPin->setText(tr("Pin category to Palette")); libraryPin->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+        libraryPin->setIcon(SkritaVisual::icon(SkritaVisual::Add)); pickLayout->addWidget(libraryPin);
+        connect(libraryPin, &QToolButton::clicked, this, [this] {
+            const auto tag = chooser->itemChooser()->tagFilterModel()->currentTagFilter();
+            if (!tag || tag->id() < 0 || !editable()) return;
+            if (!pinnedTags.contains(tag->url())) pinnedTags.append(tag->url());
+            QSettings().setValue(QStringLiteral("skrita/brushes/pinnedTagsV1"), pinnedTags);
+            refreshCategories(); categoryChooser->setCurrentIndex(categoryChooser->findData(tag->url()));
+            sync(); closeLibrary();
+        });
+        connect(chooser->itemChooser()->tagFilterModel(), &KisTagFilterResourceProxyModel::afterFilterChanged,
+                this, [this] { updateLibraryPin(); });
         picker->hide();
         status = new QLabel(this); status->setWordWrap(true); status->setAccessibleName(tr("Brush mode")); layout->addWidget(status);
         load();
-        auto refresh = [this] { resolve(); sync(); };
+        auto refresh = [this] { queueResourceRefresh(); };
         connect(model, &QAbstractItemModel::modelReset, this, refresh);
         connect(model, &QAbstractItemModel::dataChanged, this, refresh);
         connect(model, &QAbstractItemModel::rowsInserted, this, refresh);
         connect(model, &QAbstractItemModel::rowsRemoved, this, refresh);
+        for (auto *source : {static_cast<QAbstractItemModel *>(tagModel), static_cast<QAbstractItemModel *>(categoryModel)}) {
+            connect(source, &QAbstractItemModel::modelReset, this, refresh);
+            connect(source, &QAbstractItemModel::dataChanged, this, refresh);
+            connect(source, &QAbstractItemModel::rowsInserted, this, refresh);
+            connect(source, &QAbstractItemModel::rowsRemoved, this, refresh);
+            connect(source, &QAbstractItemModel::layoutChanged, this, refresh);
+        }
+        refreshCategories(); rebuildCategory(); sync();
         connect(vm->canvasResourceProvider(), &KisCanvasResourceProvider::sigPaintOpPresetChanged, this, [this] { sync(); });
         connect(vm->canvasResourceProvider(), &KisCanvasResourceProvider::sigNodeChanged, this, [this] { sync(); });
         connect(vm->canvasResourceProvider(), &KisCanvasResourceProvider::sigEffectiveCompositeOpChanged, this, [this] { sync(); });
@@ -346,15 +513,34 @@ protected:
                 });
             }
         }
-        if (watched == parentWidget() && event->type() == QEvent::Resize && picker && picker->isVisible()) positionPicker();
+        if (picker && watched == picker && event->type() == QEvent::Hide) libraryButton->setChecked(false);
+        if (scroll && watched == scroll->viewport() && event->type() == QEvent::Resize) queueTileLayout();
+        if (watched == parentWidget() && event->type() == QEvent::Resize) {
+            if (resizing) cancelInteractions();
+            if (picker && picker->isVisible()) positionPicker();
+        }
         if (picker && picker->isVisible() && !QApplication::activePopupWidget() && event->type() == QEvent::KeyPress && static_cast<QKeyEvent *>(event)->key() == Qt::Key_Escape) {
             closeLibrary(); event->accept(); return true;
         }
         return false;
     }
-    void paintEvent(QPaintEvent *) override { QPainter painter(this); SkritaVisual::panel(painter,rect()); }
-    void resizeEvent(QResizeEvent *e) override { QWidget::resizeEvent(e); positionPicker(); }
-    void hideEvent(QHideEvent *e) override { cancelInteractions(); QWidget::hideEvent(e); }
+    void paintEvent(QPaintEvent *) override {
+        QPainter painter(this); painter.fillRect(rect(), palette().color(QPalette::Window));
+        painter.setPen(QColor("#b4b7b7")); painter.drawRect(rect().adjusted(0, 0, -1, -1));
+    }
+    void resizeEvent(QResizeEvent *e) override {
+        QWidget::resizeEvent(e); positionPicker(); queueTileLayout();
+    }
+    void showEvent(QShowEvent *e) override {
+        QWidget::showEvent(e);
+        if (auto *toggle = findChild<QAction *>(QStringLiteral("skrita_toggle_favourites"))) toggle->setChecked(true);
+        queueTileLayout();
+    }
+    void hideEvent(QHideEvent *e) override {
+        cancelInteractions();
+        if (auto *toggle = findChild<QAction *>(QStringLiteral("skrita_toggle_favourites"))) toggle->setChecked(false);
+        QWidget::hideEvent(e);
+    }
 private:
     ReleaseButton *button(const QString &name, const QString &tip) {
         auto *b = new ReleaseButton(this); b->setIconSize(QSize(22,22)); b->setAccessibleName(name); b->setToolTip(tip); return b;
@@ -364,6 +550,7 @@ private:
         for (auto *b : findChildren<QToolButton *>()) if (auto *safe = dynamic_cast<ReleaseButton *>(b)) safe->cancel();
         if (picker) for (auto *b : picker->findChildren<QToolButton *>()) if (auto *safe = dynamic_cast<ReleaseButton *>(b)) safe->cancel();
         if (moving) { move(moveStart); moving = false; }
+        if (resizing) { setGeometry(resizeStart); resizing = false; }
         closeLibrary();
     }
     static QJsonObject identity(KisPaintOpPresetSP p) {
@@ -411,31 +598,38 @@ private:
         QJsonArray list; for (const auto &e : entries) list.append(e.identity);
         QSettings settings; settings.setValue(QStringLiteral("skrita/brushes/favouritesV1"), QJsonDocument(list).toJson(QJsonDocument::Compact));
     }
-    void append(QJsonObject id) {
-        Entry e; e.identity = id;
-        e.tile = button(id.value("role").toString().replace('_', ' '), QString());
-        e.tile->setFixedSize(48, 48); e.tile->setCheckable(true); e.tile->setIconSize(QSize(40, 40));
-        auto *tile = e.tile; const int index = entries.size(); entries.append(e); tiles->addWidget(tile, index/2, index%2, Qt::AlignHCenter);
+    Entry makeEntry(QJsonObject id, KisPaintOpPresetSP preset = {}) {
+        Entry entry; entry.identity = id; entry.preset = preset;
+        entry.tile = button(id.value("role").toString().replace('_', ' '), QString());
+        entry.tile->setObjectName(QStringLiteral("skrita_brush_tile"));
+        entry.tile->setFixedSize(48, 48); entry.tile->setCheckable(true); entry.tile->setIconSize(QSize(40, 40));
+        entry.tile->hide();
+        auto *tile = entry.tile;
         connect(tile, &QToolButton::clicked, this, [this, tile] {
-            for (int i = 0; i < entries.size(); ++i) if (entries[i].tile == tile) {
+            auto &list = visibleEntries();
+            for (int i = 0; i < list.size(); ++i) if (list[i].tile == tile) {
                 if (!editable()) { sync(); return; }
-                removalIndex = i;
-                if (!entries[i].preset) { openPicker(i); sync(); return; }
+                auto &selected = list[i];
+                removalIndex = activeTagUrl.isEmpty() ? i : -1;
+                if (!selected.preset) { if (activeTagUrl.isEmpty()) openPicker(i); sync(); return; }
+                auto preset = installed(selected.preset); if (!preset) { queueResourceRefresh(); return; }
                 const auto current = vm->canvasResourceProvider()->currentPreset();
-                if (current && current->resourceId() == entries[i].preset->resourceId()) {
-                    sync(); openProperties(); return;
-                }
-                vm->paintOpBox()->resourceSelected(entries[i].preset);
-                // Native preset settings remain authoritative after initial role setup.
+                if (current && current->resourceId() == preset->resourceId()) { sync(); openProperties(); return; }
+                const QJsonObject id = selected.identity;
+                vm->paintOpBox()->resourceSelected(preset);
                 QSettings settings;
-                const QString key = QStringLiteral("skrita/brushes/initialized/") + entries[i].identity.value("role").toString();
-                if (!entries[i].identity.value("replacement").toBool() && !settings.value(key, false).toBool()) {
-                    vm->canvasResourceProvider()->setSize(entries[i].identity.value("initial_size_px").toDouble());
-                    settings.setValue(key, true);
+                const QString key = QStringLiteral("skrita/brushes/initialized/") + id.value("role").toString();
+                if (!id.value("replacement").toBool() && !settings.value(key, false).toBool()) {
+                    vm->canvasResourceProvider()->setSize(id.value("initial_size_px").toDouble()); settings.setValue(key, true);
                 }
                 sync(); return;
             }
         });
+        return entry;
+    }
+    void append(QJsonObject id) {
+        auto entry = makeEntry(id); entry.tile->setProperty("brushFavourite", true);
+        entries.append(entry); queueTileLayout();
     }
     void resolve() {
         for (auto &e : entries) {
@@ -472,6 +666,11 @@ private:
                 initializing = false; break;
             }
         }
+        const auto currentPreset = vm && ws->activeDocument() ? vm->canvasResourceProvider()->currentPreset() : KisPaintOpPresetSP();
+        const QString currentText = currentPreset ? tr("Current: %1").arg(currentPreset->name()) : tr("No current brush");
+        paletteName->setText(currentText); paletteName->setToolTip(currentText); paletteName->setAccessibleName(currentText);
+        paletteThumbnail->setPixmap(currentPreset ? QPixmap::fromImage(currentPreset->thumbnail()).scaled(40, 40, Qt::KeepAspectRatio, Qt::SmoothTransformation) : QPixmap());
+        paletteThumbnail->setToolTip(currentText);
         status->setText(vm && vm->canvasResourceProvider()->eraserMode() ? tr("Erase") : QString());
         status->setToolTip(tr("Temporary eraser mode (E)"));
         status->setVisible(!status->text().isEmpty());
@@ -485,6 +684,7 @@ private:
         propertiesButton->setEnabled(canEdit && action && action->isEnabled());
         if (picker) {
             libraryProperties->setEnabled(propertiesButton->isEnabled());
+            updateLibraryPin();
             addFavourite->setEnabled(canEdit);
             const auto current = vm ? vm->canvasResourceProvider()->currentPreset() : KisPaintOpPresetSP();
             currentName->setText(current ? tr("Current brush: %1").arg(current->name()) : tr("No current brush"));
@@ -493,11 +693,121 @@ private:
             if (current && picker->isVisible()) chooser->setCurrentResource(current);
         }
         const int selected = selectedIndex();
+        removeFavourite->setEnabled(canEdit && activeTagUrl.isEmpty() && (removalIndex >= 0 || selected >= 0));
         for (int i = 0; i < entries.size(); ++i) {
             entries[i].tile->setEnabled(editable());
             entries[i].tile->setChecked(i == selected);
             entries[i].tile->setText(entries[i].preset ? QString() : QStringLiteral("?"));
         }
+        for (auto &entry : categoryEntries) {
+            entry.tile->setEnabled(canEdit);
+            entry.tile->setChecked(currentPreset && entry.preset && currentPreset->resourceId() == entry.preset->resourceId());
+        }
+        const auto tag = activeTagUrl.isEmpty() ? KisTagSP() : tagModel->tagForUrl(activeTagUrl);
+        pinCategory->setEnabled(tag && tag->id() >= 0);
+        const bool pinned = pinnedTags.contains(activeTagUrl);
+        pinCategory->setChecked(pinned); pinCategory->setText(pinned ? QStringLiteral("★") : QStringLiteral("☆"));
+        pinCategory->setToolTip(!pinCategory->isEnabled() ? tr("Choose a Krita tag category to pin. Favourites and All are always available.") :
+                                pinned ? tr("Unpin this category (brushes remain installed)") : tr("Pin this Krita tag category beside favourites"));
+        pinCategory->setAccessibleName(pinned ? tr("Unpin category") : tr("Pin category"));
+        layoutTiles();
+    }
+    void updateLibraryPin() {
+        if (!picker || !libraryPin || !chooser) return;
+        const auto tag = chooser->itemChooser()->tagFilterModel()->currentTagFilter();
+        libraryPin->setEnabled(editable() && tag && tag->id() >= 0 && tagModel->indexForTag(tag).isValid());
+        libraryPin->setToolTip(libraryPin->isEnabled() ? tr("Pin the complete %1 category to Brush Palette").arg(tag->name()) :
+                              tr("Choose a Krita tag category in the library to pin it to Brush Palette"));
+    }
+    QVector<Entry> &visibleEntries() { return activeTagUrl.isEmpty() ? entries : categoryEntries; }
+    int tileColumns() const { return scroll ? qMax(1, (scroll->viewport()->width() + 2) / 50) : 2; }
+    int pageCapacity() const { return tileColumns() * (scroll ? qMax(1, (scroll->viewport()->height() + 2) / 50) : 1); }
+    void queueTileLayout() {
+        if (tileLayoutQueued) return;
+        tileLayoutQueued = true;
+        QTimer::singleShot(0, this, [this] { tileLayoutQueued = false; layoutTiles(); });
+    }
+    void layoutTiles() {
+        if (!tiles || !scroll || !pageLabel) return;
+        auto &list = visibleEntries();
+        const int capacity = pageCapacity(), columns = tileColumns();
+        const int pages = qMax(1, (list.size() + capacity - 1) / capacity);
+        page = qBound(0, page, pages - 1);
+        const int begin = page * capacity, end = qMin(list.size(), begin + capacity);
+        QSet<QWidget *> visible;
+        for (int i = begin; i < end; ++i) visible.insert(list[i].tile);
+        while (auto *item = tiles->takeAt(0)) delete item;
+        for (auto &entry : entries) if (!visible.contains(entry.tile)) entry.tile->hide();
+        for (auto &entry : categoryEntries) if (!visible.contains(entry.tile)) entry.tile->hide();
+        emptySet->hide();
+        for (int i = begin; i < end; ++i) {
+            tiles->addWidget(list[i].tile, (i-begin)/columns, (i-begin)%columns); list[i].tile->show();
+        }
+        if (list.isEmpty()) { tiles->addWidget(emptySet, 0, 0, 1, columns); emptySet->show(); }
+        pageLabel->setText(tr("%1 / %2").arg(page + 1).arg(pages));
+        pageLabel->setAccessibleName(tr("Brush page %1 of %2; %3 brushes").arg(page + 1).arg(pages).arg(list.size()));
+        pageLabel->setToolTip(pageLabel->accessibleName());
+        setProperty("brushPage", page); setProperty("brushPageCapacity", capacity); setProperty("brushSetCount", list.size());
+        previousPage->setEnabled(page > 0); nextPage->setEnabled(page + 1 < pages);
+        previousPage->setToolTip(page > 0 ? tr("Previous page in %1").arg(categoryChooser->currentText()) : tr("First page — no previous brushes"));
+        nextPage->setToolTip(page + 1 < pages ? tr("Next page in %1").arg(categoryChooser->currentText()) : tr("Last page — no more brushes"));
+    }
+    void resizePalette(QSize desired) {
+        if (!parentWidget()) return;
+        // Keep the full minimum target size reachable even after a palette has
+        // been moved against the right or bottom edge of a smaller viewport.
+        move(qMin(x(), qMax(0, parentWidget()->width() - minimumWidth())),
+             qMin(y(), qMax(0, parentWidget()->height() - minimumHeight())));
+        const QSize available(qMax(1, parentWidget()->width() - x()), qMax(1, parentWidget()->height() - y()));
+        resize(desired.expandedTo(minimumSize()).boundedTo(available));
+        queueTileLayout();
+    }
+    void refreshCategories() {
+        const QSignalBlocker blocker(categoryChooser);
+        categoryChooser->clear(); categoryChooser->addItem(tr("Favourites"), QString());
+        QSet<QString> added;
+        auto addTag = [this, &added](const KisTagSP &tag, bool pinned) {
+            if (!tag || !tag->valid() || added.contains(tag->url())) return;
+            added.insert(tag->url());
+            categoryChooser->addItem((pinned ? tr("★ %1") : tr("%1")).arg(tag->name()), tag->url());
+        };
+        // Keep unresolved pins in settings: re-enabling a bundle restores them.
+        for (const auto &url : pinnedTags) {
+            const auto tag = tagModel->tagForUrl(url);
+            if (tag && tagModel->indexForTag(tag).isValid()) addTag(tag, true);
+        }
+        for (int row = 0; row < tagModel->rowCount(); ++row) addTag(tagModel->tagForIndex(tagModel->index(row, 0)), false);
+        int selected = categoryChooser->findData(activeTagUrl);
+        if (selected < 0) { activeTagUrl.clear(); selected = 0; page = 0; }
+        categoryChooser->setCurrentIndex(selected);
+    }
+    void rebuildCategory() {
+        for (auto &entry : categoryEntries) delete entry.tile;
+        categoryEntries.clear();
+        if (activeTagUrl.isEmpty()) return;
+        const auto tag = activeTagUrl.isEmpty() ? KisTagSP() : tagModel->tagForUrl(activeTagUrl);
+        if (!tag || !tagModel->indexForTag(tag).isValid()) { activeTagUrl.clear(); page = 0; return; }
+        rebuildingCategory = true;
+        categoryModel->setTagFilter(tag);
+        QSet<int> added;
+        for (int row = 0; row < categoryModel->rowCount(); ++row) {
+            const auto index = categoryModel->index(row, 0);
+            if (categoryModel->data(index, Qt::UserRole + KisAbstractResourceModel::BrokenStatus).toBool()) continue;
+            auto preset = categoryModel->resourceForIndex(index).dynamicCast<KisPaintOpPreset>();
+            if (!preset || !preset->valid() || added.contains(preset->resourceId())) continue;
+            added.insert(preset->resourceId());
+            auto entry = makeEntry(identity(preset), preset);
+            entry.tile->setAccessibleName(preset->name()); entry.tile->setToolTip(tr("%1\nClick again for Brush Properties").arg(preset->name()));
+            entry.tile->setIcon(QIcon(QPixmap::fromImage(preset->thumbnail()))); categoryEntries.append(entry);
+        }
+        rebuildingCategory = false;
+    }
+    void queueResourceRefresh() {
+        if (resourceRefreshQueued || rebuildingCategory) return;
+        resourceRefreshQueued = true;
+        QTimer::singleShot(0, this, [this] {
+            resourceRefreshQueued = false; resolve(); refreshCategories(); rebuildCategory(); sync();
+        });
     }
     QAction *propertiesAction() const {
         if (!vm) return nullptr;
@@ -587,6 +897,27 @@ private:
     QPointer<SkritaWorkspace> ws;
     QPointer<KisViewManager> vm;
     KisResourceModel *model;
+    KisTagModel *tagModel;
+    KisTagFilterResourceProxyModel *categoryModel;
+    QComboBox *categoryChooser = nullptr;
+    ReleaseButton *pinCategory = nullptr;
+    ReleaseButton *previousPage = nullptr;
+    ReleaseButton *nextPage = nullptr;
+    ReleaseButton *removeFavourite = nullptr;
+    QScrollArea *scroll = nullptr;
+    QLabel *pageLabel = nullptr;
+    QLabel *emptySet = nullptr;
+    QLabel *paletteThumbnail = nullptr;
+    QLabel *paletteName = nullptr;
+    QStringList pinnedTags;
+    QString activeTagUrl;
+    QVector<Entry> categoryEntries;
+    int page = 0;
+    bool tileLayoutQueued = false;
+    bool resourceRefreshQueued = false;
+    bool rebuildingCategory = false;
+    bool resizing = false;
+    QRect resizeStart;
     QGridLayout *tiles = nullptr;
     // Sibling overlay may be deleted before the favourites during window teardown.
     QPointer<QWidget> picker;
@@ -595,6 +926,7 @@ private:
     ReleaseButton *propertiesButton = nullptr;
     QPointer<ReleaseButton> addFavourite;
     QPointer<ReleaseButton> libraryProperties;
+    QPointer<ReleaseButton> libraryPin;
     QPointer<QLabel> currentThumbnail;
     QPointer<QLabel> currentName;
     QPointer<QLabel> libraryHint;
@@ -618,12 +950,19 @@ QWidget *createSkritaBrushPalette(SkritaWorkspace *workspace, KisViewManager *vi
 {
     if (!workspace || !view || !workspace->overlayParent() || !view->canvasResourceProvider() || !view->paintOpBox()) return nullptr;
     auto *palette = new Palette(workspace, view);
-    auto *toggle = new QAction(QObject::tr("Favourites"), palette);
+    auto *toggle = new QAction(QObject::tr("Brush Palette"), palette);
     toggle->setObjectName(QStringLiteral("skrita_toggle_favourites"));
-    toggle->setToolTip(QObject::tr("Show or hide favourite brushes"));
-    if (!workspace->registerOverlay(QStringLiteral("favourites"), palette, QRect(8, 64, 108, 508), toggle)) {
+    toggle->setToolTip(QObject::tr("Show or hide Brush Palette — favourites and pinned Krita categories"));
+    toggle->setCheckable(true);
+    if (!workspace->registerOverlay(QStringLiteral("favourites"), palette, QRect(8, 64, 164, 508), toggle)) {
         delete palette; return nullptr;
     }
     palette->integrationReady();
     return palette;
+}
+
+QWidget *createSkritaCurrentBrushIndicator(SkritaWorkspace *workspace, KisViewManager *view, QWidget *parent)
+{
+    if (!workspace || !view || !parent || !view->canvasResourceProvider()) return nullptr;
+    return new CurrentBrushIndicator(workspace, view, parent);
 }

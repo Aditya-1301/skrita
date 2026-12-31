@@ -49,7 +49,7 @@ inline void apply(QWidget *widget) {
     pal.setColor(QPalette::Text,QColor("#45484a"));pal.setColor(QPalette::Button,QColor("#ededec"));pal.setColor(QPalette::ButtonText,QColor("#45484a"));
     pal.setColor(QPalette::Highlight,QColor("#d3e3ed"));pal.setColor(QPalette::HighlightedText,QColor("#303a40"));widget->setPalette(pal);
     widget->setStyleSheet(QStringLiteral(
-        "QToolButton,QPushButton { color:#45484a;background:transparent;border:1px solid transparent;border-radius:4px;padding:0px; }"
+        "QToolButton,QPushButton { color:#45484a;background:transparent;border:1px solid transparent;border-radius:0px;padding:0px; }"
         "QToolButton:hover,QPushButton:hover { background:#dedfdf;border-color:#b9bcbc; }"
         "QToolButton:pressed,QPushButton:pressed,QToolButton:checked { background:#d3e3ed;border-color:#7894a7; }"
         "QToolButton:focus,QPushButton:focus { border:1px dotted #566f80; }"
@@ -57,7 +57,7 @@ inline void apply(QWidget *widget) {
         "QTreeView { color:#45484a;background:#f6f6f5;border:0;outline:0;selection-background-color:#d3e3ed;selection-color:#303a40; }"
         "QTreeView::item { border-bottom:1px solid #dedfdf; }"
         "QTreeView::item:selected { border:1px solid #8da5b6;background:#d3e3ed; }"
-        "QLineEdit,QSpinBox,QDoubleSpinBox { color:#45484a;background:#f7f7f6;border:1px solid #b8bbbb;border-radius:3px;padding:3px; }"
+        "QLineEdit,QSpinBox,QDoubleSpinBox { color:#45484a;background:#f7f7f6;border:1px solid #b8bbbb;border-radius:0px;padding:3px; }"
         "QScrollArea { background:transparent;border:0; }"));
 }
 inline void puck(QPainter &p, QRectF outer, bool focus=false) {
@@ -68,6 +68,6 @@ inline void puck(QPainter &p, QRectF outer, bool focus=false) {
 }
 inline void panel(QPainter &p, QRectF bounds) {
     QLinearGradient gradient(bounds.topLeft(),bounds.topRight());gradient.setColorAt(0,QColor("#e5e6e5"));gradient.setColorAt(.5,QColor("#f3f3f2"));gradient.setColorAt(1,QColor("#e7e8e7"));
-    p.setPen(QColor("#b4b7b7"));p.setBrush(gradient);p.drawRoundedRect(bounds.adjusted(.5,.5,-.5,-.5),4,4);
+    p.setPen(QColor("#b4b7b7"));p.setBrush(gradient);p.drawRect(bounds.adjusted(.5,.5,-.5,-.5));
 }
 }
