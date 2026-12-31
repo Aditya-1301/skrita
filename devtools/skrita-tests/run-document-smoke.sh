@@ -18,7 +18,7 @@ if [[ ${SKRITA_PREFIX+x} ]]; then
     plugins+=":$dir/plugins"
   done
   launch=(env -i PATH=/usr/bin:/bin LANG=C.UTF-8
-    "XDG_DATA_DIRS=$SKRITA_PREFIX/share"
+    "XDG_DATA_DIRS=$SKRITA_PREFIX/share:/usr/local/share:/usr/share"
     "QT_PLUGIN_PATH=$plugins" "LD_LIBRARY_PATH=$libs" bash)
 else
   launch=(flatpak run --unshare=network --nosocket=x11 --nosocket=wayland

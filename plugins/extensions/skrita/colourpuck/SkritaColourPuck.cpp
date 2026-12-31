@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "SkritaColourPuck.h"
+#include "../brushes/PaletteStyle.h"
 #include "SkritaWorkspace.h"
 #include <KisViewManager.h>
 #include <KisDocument.h>
@@ -31,6 +32,24 @@
 #include <functional>
 
 namespace {
+class ColourFace : public QPushButton {
+public:
+    explicit ColourFace(QWidget *p) : QPushButton(p) { setAccessibleName(tr("Colour"));setToolTip(tr("Choose colour. Drag the lower rim to move.")); }
+    QColor color = Qt::black;
+    void paintEvent(QPaintEvent *) override {
+        QPainter p(this); SkritaVisual::puck(p,QRectF(2,2,102,102),hasFocus());
+        QConicalGradient ring(53,53,0);
+        for(int i=0;i<=12;++i) ring.setColorAt(i/12.,QColor::fromHsv((i*30)%360,210,225));
+        p.setPen(QPen(QBrush(ring),3));p.setBrush(color);p.drawEllipse(QRectF(13,13,80,80));
+    }
+};
+class PuckGrip : public QPushButton {
+public:
+    using QPushButton::QPushButton;
+    void paintEvent(QPaintEvent *) override {
+        QPainter p(this);p.setRenderHint(QPainter::Antialiasing);p.setPen(QPen(QColor("#8f9698"),1.4));p.drawLine(46,34,60,34);
+    }
+};
 QPushButton *button(const QString &text, QWidget *parent) {
     auto *b = new QPushButton(text, parent);
     b->setMinimumSize(44,44); b->setAccessibleName(text); return b;
@@ -93,10 +112,10 @@ struct SkritaColourPuck::Private {
     QPointer<QWidget> focus, canvas;
     QPointer<QWidget> puck;
     QPointer<QFrame> panel;
-    QPushButton *swatch=nullptr,*previous=nullptr,*current=nullptr,*grip=nullptr,*apply=nullptr;
+    QPointer<QPushButton> swatch, previous, current, grip, apply;
     QPointer<Wheel> wheel;
-    QLineEdit *entry=nullptr;
-    QCheckBox *erase=nullptr;
+    QPointer<QLineEdit> entry;
+    QPointer<QCheckBox> erase;
     KoColor original;
     bool registered=false;
     bool originalErase=false, editing=false, moving=false, sampling=false, writing=false, consumeRelease=false;
@@ -108,11 +127,12 @@ struct SkritaColourPuck::Private {
     }
     KisCanvasResourceProvider *resources() const { return view?view->canvasResourceProvider():nullptr; }
     void sync() {
-        if(!resources() || !puck || !panel) return;
+        if(!resources() || !puck || !panel || !swatch || !current || !wheel || !entry || !erase) return;
         const KoColor color=resources()->fgColor();
         auto *renderer=view->canvasBase()?view->canvasBase()->displayRendererInterface():nullptr;
         QColor shown=renderer?renderer->toQColor(color):color.toQColor();
-        for(auto *b:{swatch,current}) b->setStyleSheet(QString("background-color:%1; color:%2").arg(shown.name(),shown.lightness()<128?"white":"black"));
+        static_cast<ColourFace*>(swatch.data())->color=shown;swatch->update();
+        current->setStyleSheet(QString("background-color:%1; color:%2").arg(shown.name(),shown.lightness()<128?"white":"black"));
         if(editing && !writing) { wheel->value=color.toQColor();wheel->update();entry->setText(color.toQColor().name());erase->setChecked(resources()->eraserMode()); }
     }
     void preview(const KoColor &color) { if(!editing||!editable()||workspace->activeDocument()!=document)return;writing=true;resources()->setFGColor(color);writing=false;sync(); }
@@ -128,18 +148,18 @@ SkritaColourPuck *SkritaColourPuck::create(SkritaWorkspace *w,KisViewManager *v)
 }
 SkritaColourPuck::SkritaColourPuck(SkritaWorkspace *w,KisViewManager *v):QObject(w),d(new Private) {
     d->q=this;d->workspace=w;d->view=v;
-    d->puck=new QWidget(w->overlayParent()); auto *layout=new QVBoxLayout(d->puck);layout->setContentsMargins(0,0,0,0);layout->setSpacing(0);
-    d->swatch=button(tr("Colour"),d->puck);d->swatch->setMinimumSize(64,64);layout->addWidget(d->swatch);
-    d->grip=button(tr("Move"),d->puck);layout->addWidget(d->grip);d->grip->installEventFilter(this);
-    d->panel=new QFrame(w->overlayParent());d->panel->setFrameShape(QFrame::StyledPanel);d->panel->setAutoFillBackground(true);
+    d->puck=new QWidget(w->overlayParent()); SkritaVisual::apply(d->puck);
+    d->swatch=new ColourFace(d->puck);d->swatch->setGeometry(0,0,108,108);
+    d->grip=new PuckGrip(d->puck);d->grip->setGeometry(0,64,108,44);d->grip->setAccessibleName(tr("Move colour puck"));d->grip->setToolTip(tr("Drag the rim to move colour"));d->grip->installEventFilter(this);
+    d->panel=new QFrame(w->overlayParent());d->panel->setFrameShape(QFrame::StyledPanel);d->panel->setAutoFillBackground(true);SkritaVisual::apply(d->panel);
     auto *outer=new QVBoxLayout(d->panel);outer->setContentsMargins(0,0,0,0);
     auto *scroll=new QScrollArea(d->panel);scroll->setWidgetResizable(true);outer->addWidget(scroll);
     auto *content=new QWidget;scroll->setWidget(content);
     auto *box=new QVBoxLayout(content);d->wheel=new Wheel(d->panel);box->addWidget(d->wheel,0,Qt::AlignHCenter);
     auto *swatches=new QHBoxLayout;d->previous=button(tr("Previous"),d->panel);d->current=button(tr("Current"),d->panel);swatches->addWidget(d->previous);swatches->addWidget(d->current);box->addLayout(swatches);
-    box->addWidget(new QLabel(tr("sRGB input #RRGGBB (converted to painting profile)"),d->panel));
+    box->addWidget(new QLabel(tr("Hex colour"),d->panel));
     d->entry=new QLineEdit(d->panel);d->entry->setMinimumHeight(44);d->entry->setAccessibleName(tr("sRGB hexadecimal colour"));box->addWidget(d->entry);
-    d->erase=new QCheckBox(tr("Transparent paint (native eraser mode)"),d->panel);d->erase->setMinimumHeight(44);box->addWidget(d->erase);
+    d->erase=new QCheckBox(tr("Transparent paint"),d->panel);d->erase->setMinimumHeight(44);box->addWidget(d->erase);
     auto *recent=new QHBoxLayout;
     for(int i=0;i<5;++i){auto *b=button(QString::number(i+1),d->panel);b->setToolTip(tr("Recent colour %1").arg(i+1));recent->addWidget(b);connect(b,&QPushButton::clicked,this,[this,i]{auto colors=d->resources()->colorHistoryColors();if(i<colors.size())d->preview(colors[i]);});}
     box->addLayout(recent);
@@ -167,9 +187,9 @@ SkritaColourPuck::SkritaColourPuck(SkritaWorkspace *w,KisViewManager *v):QObject
     connect(v->canvasResourceProvider(),&KisCanvasResourceProvider::sigFGColorChanged,this,[this](const KoColor &){d->sync();});
     connect(v->canvasResourceProvider()->resourceManager(),&KoCanvasResourceProvider::canvasResourceChanged,this,[this](int,const QVariant &){if(d->editing && d->panel)d->erase->setChecked(d->resources()->eraserMode());});
     connect(v->nodeManager(),&KisNodeManager::sigNodeActivated,this,[this](KisNodeSP){if(!d->editable())cancel();if(d->puck)d->puck->setEnabled(d->editable());});
-    d->registered=w->registerOverlay("colour_puck",d->puck,QRect(180,104,64,108));d->puck->setEnabled(d->editable());d->sync();qApp->installEventFilter(this);
+    d->registered=w->registerOverlay("colour_puck",d->puck,QRect(252,64,108,108));d->puck->setEnabled(d->editable());d->sync();qApp->installEventFilter(this);
 }
-SkritaColourPuck::~SkritaColourPuck(){cancel();qApp->removeEventFilter(this);delete d->panel;delete d->puck;delete d;}
+SkritaColourPuck::~SkritaColourPuck(){qApp->removeEventFilter(this);cancel();delete d->panel;delete d->puck;delete d;}
 void SkritaColourPuck::openSelector(){
     if(!d->panel || !d->puck)return;
     if(d->editing){d->stopSample();d->panel->show();d->panel->raise();return;}if(!d->editable())return;
@@ -187,7 +207,7 @@ void SkritaColourPuck::openSelector(){
 void SkritaColourPuck::cancel(){
     if(!d->puck || !d->panel || !d->wheel){d->stopSample();d->editing=false;d->moving=false;return;}
     if(d->moving || d->wheel->down)d->consumeRelease=true;
-    d->stopSample();if(d->moving){d->puck->move(d->origin);d->moving=false;if(QWidget::mouseGrabber()==d->grip)d->grip->releaseMouse();}
+    d->stopSample();if(d->moving){d->puck->move(d->origin);d->moving=false;if(d->grip && QWidget::mouseGrabber()==d->grip)d->grip->releaseMouse();}
     if (!d->editing) return;
     d->editing = false;
     d->wheel->down = false;

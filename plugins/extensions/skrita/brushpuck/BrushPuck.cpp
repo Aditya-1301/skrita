@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "BrushPuck.h"
+#include "../brushes/PaletteStyle.h"
 #include "Gesture.h"
 #include "../SkritaWorkspace.h"
 #include <KisViewManager.h>
@@ -25,9 +26,10 @@ class BrushPuck final : public QWidget {
 public:
     BrushPuck(SkritaWorkspace *workspace, KisViewManager *view)
         : QWidget(workspace->overlayParent()), ws(workspace), vm(view) {
+        SkritaVisual::apply(this);
         setFocusPolicy(Qt::StrongFocus);
         setAccessibleName(tr("Brush size and opacity puck"));
-        setToolTip(tr("Drag horizontally: size. Vertically: opacity. Click: numeric values. Lower grip: move."));
+        setToolTip(tr("Drag horizontally: size. Vertically: opacity. Click: numeric values. Lower rim: move."));
         setAttribute(Qt::WA_AcceptTouchEvents, false);
         qApp->installEventFilter(this);
         connect(ws, &SkritaWorkspace::cancelInteractions, this, [this] { cancel(); }, Qt::DirectConnection);
@@ -95,7 +97,7 @@ private:
         if (editor || !editable()) return;
         if (!previousFocus) previousFocus = QApplication::focusWidget();
         auto *panel = new QWidget(parentWidget()); editor = panel;
-        panel->setAutoFillBackground(true); panel->setAccessibleName(tr("Brush numeric controls"));
+        SkritaVisual::apply(panel); panel->setAutoFillBackground(true); panel->setAccessibleName(tr("Brush numeric controls"));
         auto *layout = new QFormLayout(panel);
         auto *size = new QDoubleSpinBox(panel); size->setRange(1, 1000); size->setSuffix(tr(" px")); size->setValue(resources()->size()); size->setAccessibleName(tr("Size in document pixels"));
         auto *opacity = new QDoubleSpinBox(panel); opacity->setRange(0, 100); opacity->setSuffix(tr(" %")); opacity->setValue(resources()->opacity()*100); opacity->setAccessibleName(tr("Opacity percent"));
@@ -188,12 +190,19 @@ private:
     }
     void paintEvent(QPaintEvent *) override {
         QPainter p(this); p.setRenderHint(QPainter::Antialiasing);
-        p.setPen(hasFocus() ? QColor("#5aabdc") : QColor("#aaaaaa")); p.setBrush(editable() ? QColor("#383838") : QColor("#666666"));
-        p.drawEllipse(QRectF(12, 0, 64, 64)); p.setPen(Qt::white);
-        QString label = resources() ? tr("%1 px\n%2 %").arg(resources()->size(),0,'f',1).arg(resources()->opacity()*100,0,'f',1) : tr("Brush");
-        if (pressed && !moving) label += axis == SkritaBrush::Axis::Size ? tr("\nSize ↔") : axis == SkritaBrush::Axis::Opacity ? tr("\nOpacity ↕") : tr("\nDrag");
-        p.drawText(QRect(0,0,88,64),Qt::AlignCenter,label);
-        p.fillRect(QRect(22,64,44,44),QColor("#383838")); p.drawText(QRect(22,64,44,44),Qt::AlignCenter,tr("⠿"));
+        SkritaVisual::puck(p,QRectF(2,2,102,102),hasFocus());
+        QLinearGradient inset(14,14,88,88); inset.setColorAt(0,QColor("#d9dbda")); inset.setColorAt(1,QColor("#f0f0ef"));
+        p.setPen(QPen(QColor("#a9adad"),1));p.setBrush(inset);p.drawEllipse(QRectF(13,13,80,80));
+        const double size=resources()?resources()->size():8;
+        const double radius=qBound(2.0,std::sqrt(size)*1.7,22.0);
+        p.setPen(Qt::NoPen);p.setBrush(QColor(65,68,69,editable()?qRound(55+resources()->opacity()*170):70));p.drawEllipse(QPointF(53,47),radius,radius);
+        if (pressed && !moving) {
+            p.setPen(QColor("#45484a"));QFont f=font();f.setPixelSize(11);p.setFont(f);
+            p.drawText(QRect(7,70,94,20),Qt::AlignCenter,
+                axis==SkritaBrush::Axis::Opacity ? tr("%1 %").arg(resources()->opacity()*100,0,'f',0) : tr("%1 px").arg(size,0,'f',1));
+        }
+        p.setPen(QPen(QColor("#8f9698"),1.4));p.drawLine(46,98,60,98);
+
     }
     QPointer<SkritaWorkspace> ws;
     QPointer<KisViewManager> vm;
@@ -213,6 +222,6 @@ QWidget *registerSkritaBrushPuck(SkritaWorkspace *workspace, KisViewManager *vie
     auto *puck = new BrushPuck(workspace, view);
     auto *toggle = new QAction(QObject::tr("Brush controls"), puck);
     toggle->setObjectName(QStringLiteral("skrita_toggle_brush_puck"));
-    if (!workspace->registerOverlay(QStringLiteral("brush_puck"), puck, QRect(60,72,88,108), toggle)) { delete puck; return nullptr; }
+    if (!workspace->registerOverlay(QStringLiteral("brush_puck"), puck, QRect(132,64,108,108), toggle)) { delete puck; return nullptr; }
     return puck;
 }

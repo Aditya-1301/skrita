@@ -23,7 +23,7 @@ export XDG_CACHE_HOME="$profile/cache" XDG_STATE_HOME="$profile/state"
 export XDG_RUNTIME_DIR="$profile/runtime" TMPDIR="$profile/tmp"
 # Do not inherit stock Krita's resource, config or plugin search paths.
 export XDG_CONFIG_DIRS="$profile/config"
-export XDG_DATA_DIRS="$prefix/share"
+export XDG_DATA_DIRS="$prefix/share:/usr/local/share:/usr/share"
 # Include distro multiarch layouts without requiring a compiler at launch time.
 shopt -s nullglob
 libdirs=("$prefix/lib" "$prefix/lib64" "$prefix"/lib/*-linux-gnu)

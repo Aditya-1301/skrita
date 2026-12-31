@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "Lagoon.h"
+#include "../brushes/PaletteStyle.h"
+#include <QRegion>
 #include "Gesture.h"
 #include "../SkritaWorkspace.h"
 #include <KisViewManager.h>
@@ -102,8 +104,15 @@ private:
     }
     void place() {
         if (!parentWidget()) return;
-        if (mode == Closed) setGeometry(8, std::max(0, parentWidget()->height()-64), 56, 56);
-        else setGeometry(parentWidget()->rect());
+        if (mode == Closed) {
+            setGeometry(0, std::max(0, parentWidget()->height()-232),232,232);
+            const QPoint c=origin().toPoint();
+            QRegion ring(QRect(c.x()-190,c.y()-190,380,380),QRegion::Ellipse);
+            ring-=QRegion(QRect(c.x()-120,c.y()-120,240,240),QRegion::Ellipse);
+            ring&=QRegion(QRect(c.x(),0,width()-c.x(),c.y()+1));
+            ring|=QRegion(QRect(c.x()-26,c.y()-26,52,52),QRegion::Ellipse);
+            setMask(ring);
+        } else { clearMask();setGeometry(parentWidget()->rect()); }
         update();
     }
     void open(Mode next) {
@@ -272,32 +281,46 @@ private:
         QPainter p(this); p.setRenderHint(QPainter::Antialiasing);
         QFont f = font(); f.setPixelSize(std::max(12, f.pixelSize())); p.setFont(f);
         if (mode == Closed) {
-            p.setBrush(QColor(55, 59, 63)); p.setPen(hasFocus() ? QColor(110,190,240) : QColor(190,190,190));
-            p.drawRoundedRect(rect().adjusted(1,1,-1,-1), 12, 12);
-            p.setPen(Qt::white); p.drawText(rect(), Qt::AlignCenter, tr("Lagoon")); return;
+            const auto o=origin();
+            QPainterPath arc;arc.moveTo(o+QPointF(120,0));arc.lineTo(o+QPointF(190,0));
+            arc.arcTo(QRectF(o.x()-190,o.y()-190,380,380),0,90);
+            arc.lineTo(o+QPointF(0,-120));arc.arcTo(QRectF(o.x()-120,o.y()-120,240,240),90,-90);arc.closeSubpath();
+            p.setPen(QColor("#b3b7b7"));p.setBrush(QColor("#efefee"));p.drawPath(arc);
+            const SkritaVisual::Symbol symbols[]={SkritaVisual::Brush,SkritaVisual::Layers,SkritaVisual::Colour,SkritaVisual::Controls,SkritaVisual::Undo,SkritaVisual::Navigate};
+            for(int i=0;i<6;++i) {
+                const double a=(i*15+7.5)*std::acos(-1.0)/180;
+                const QPointF c=o+QPointF(156*std::cos(a),-156*std::sin(a));
+                SkritaVisual::draw(p,symbols[i],QRectF(c.x()-12,c.y()-12,24,24),enabled(i)?QColor("#585b5d"):QColor("#a5aaaa"));
+            }
+            SkritaVisual::puck(p,QRectF(o.x()-25,o.y()-25,50,50),hasFocus());
+            SkritaVisual::draw(p,SkritaVisual::More,QRectF(o.x()-12,o.y()-12,24,24));
+            return;
         }
         auto button = [&](QRect r, QString text, bool active, bool available) {
-            p.setBrush(active ? QColor(54, 98, 130) : QColor(55,59,63));
-            p.setPen(active ? QColor(150,215,255) : QColor(150,150,150)); p.drawRoundedRect(r.adjusted(1,1,-1,-1), 5, 5);
-            p.setPen(available ? Qt::white : QColor(150,150,150));
-            p.drawText(r.adjusted(8,0,-4,0), Qt::AlignVCenter | Qt::AlignLeft, text);
+            p.setBrush(active ? QColor("#d3e3ed") : QColor("#efefee"));
+            p.setPen(active ? QColor("#7894a7") : QColor("#b4b7b7")); p.drawRoundedRect(r.adjusted(1,1,-1,-1), 5, 5);
+            p.setPen(available ? QColor("#45484a") : QColor("#a0a5a5"));
+            p.drawText(r.adjusted(38,0,-4,0), Qt::AlignVCenter | Qt::AlignLeft, text);
         };
         if (mode == Navigation) {
             const QString names[] = {tr("Pan"), tr("Zoom"), tr("Rotate"), tr("Reset View")};
-            for (int i = 0; i < 4; ++i) button(nav(i), names[i], drag == i, controller() && document);
+            for (int i = 0; i < 4; ++i) { button(nav(i), names[i], drag == i, controller() && document);SkritaVisual::draw(p,SkritaVisual::Navigate,QRectF(nav(i).x()+9,nav(i).y()+10,24,24)); }
         } else {
             if (!rows()) {
-                p.setBrush(QColor(55,59,63,225)); p.setPen(QColor(160,160,160));
+                p.setBrush(QColor(239,239,238,235)); p.setPen(QColor("#b4b7b7"));
                 const auto o = origin(); p.drawPie(QRectF(o.x()-196,o.y()-196,392,392), 0,90*16);
                 for (int i = 0; i < 6; ++i) {
                     const double a = (i * 15 + 7.5) * std::acos(-1.0)/180;
                     p.drawLine(o + QPointF(40*std::cos(a),-40*std::sin(a)), label(i).center());
                 }
             }
-            const QString icons[] = {QStringLiteral("☆ "), QStringLiteral("▤ "), QStringLiteral("◉ "), QStringLiteral("◐ "), QStringLiteral("↶ "), QStringLiteral("✥ ")};
-            for (int i = 0; i < 6; ++i) button(rows() ? row(i) : label(i), icons[i]+labels[i], selected == i, enabled(i));
+            const SkritaVisual::Symbol icons[]={SkritaVisual::Brush,SkritaVisual::Layers,SkritaVisual::Colour,SkritaVisual::Controls,SkritaVisual::Undo,SkritaVisual::Navigate};
+            for(int i=0;i<6;++i) {
+                const QRect r=rows()?row(i):label(i);button(r,labels[i],selected==i,enabled(i));
+                SkritaVisual::draw(p,icons[i],QRectF(r.x()+8,r.y()+10,24,24),enabled(i)?QColor("#585b5d"):QColor("#a5aaaa"));
+            }
         }
-        p.setPen(QColor(230,230,230)); p.drawText(QRect(8,height()-62,210,54), Qt::AlignVCenter, tr("Escape to cancel"));
+        p.setPen(QColor("#62696b")); p.drawText(QRect(8,height()-62,210,54), Qt::AlignVCenter, tr("Escape to cancel"));
     }
 };
 }
@@ -305,7 +328,7 @@ QWidget *registerSkritaLagoon(SkritaWorkspace *workspace, KisViewManager *view, 
     if (!workspace || !workspace->overlayParent() || !view) return nullptr;
     auto *lagoon = new Lagoon(workspace, view, std::move(hooks));
     if (!workspace->registerOverlay(QStringLiteral("lagoon"), lagoon,
-            QRect(8, std::max(0, workspace->overlayParent()->height()-64), 56, 56))) {
+            QRect(0, std::max(0, workspace->overlayParent()->height()-232),232,232))) {
         delete lagoon; return nullptr;
     }
     return lagoon;

@@ -3,9 +3,11 @@
 #define SKRITA_WORKSPACE_H
 
 #include <KisActionPlugin.h>
+#include <KConfigGroup>
 #include <QHash>
 #include <QPointer>
 #include <QRect>
+#include <QStringList>
 #include <QVariant>
 
 class QAction;
@@ -52,6 +54,9 @@ private:
     void initialize();
     void enterWorkspace();
     void updateDocument();
+    void queueWorkspaceRefresh();
+    void refreshWorkspace();
+    void raiseOverlays();
     void checkShortcut();
     void clampOverlays();
     void showOverlays();
@@ -74,11 +79,16 @@ private:
     KisAction *m_restore = nullptr;
     KisAction *m_reset = nullptr;
     QHash<QString, Overlay> m_overlays;
+    QStringList m_overlayOrder;
     QMetaObject::Connection m_modifiedConnection;
     QString m_normalKey;
+    KConfigGroup m_normalAutoSaveGroup;
+    bool m_normalAutoSave = false;
     bool m_active = false;
     bool m_initialized = false;
     bool m_pendingRecovery = false;
     bool m_settingShortcut = false;
+    bool m_refreshQueued = false;
+    bool m_changingWorkspace = false;
 };
 #endif

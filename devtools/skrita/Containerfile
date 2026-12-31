@@ -3,7 +3,8 @@
 FROM docker.io/library/ubuntu@sha256:2cdbdced2e493da98397988c0b9d4da21e8d4e4294a9bda51ee17d2df95e246a
 RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
     cmake ninja-build g++ pkg-config git extra-cmake-modules \
-    qtbase5-dev qtbase5-private-dev libqt5svg5-dev libqt5x11extras5-dev \
+    libqt5sql5-sqlite qml-module-qtquick-controls2 qml-module-qtquick-layouts \
+    qml-module-qtquick2 qml-module-qtquick-window2 qml-module-qtquick-dialogs qtbase5-dev qtbase5-private-dev libqt5svg5-dev libqt5x11extras5-dev \
     libkf5config-dev libkf5widgetsaddons-dev libkf5completion-dev \
     libkf5coreaddons-dev libkf5guiaddons-dev libkf5i18n-dev libkf5itemviews-dev \
     libboost-dev libeigen3-dev libexiv2-dev liblcms2-dev libpng-dev zlib1g-dev \

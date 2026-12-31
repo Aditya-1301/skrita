@@ -215,3 +215,27 @@ gaps (turbojpeg API, GIF, MLT7, KF5KDcraw and distro Qt patch checks) remain.
 Keep this first milestone as a reproducible unchanged native baseline and maintain fork-specific launch/build tooling separately from upstream application behavior. Pin upstream source and dependency SDK revisions together, retain CMake feature summaries/package manifests, and re-run headless smoke tests before rebasing. Introduce UX/branding changes only after this baseline builds and record those changes separately. Do not rename upstream CMake targets or shared libraries just to isolate user state.
 
 The local upstream README currently states an AI-development moratorium through October 2027. Treat AI-assisted fork work as private fork work; do not submit it upstream contrary to that policy. Future upstream submissions need to follow the policy then in effect. Dependency/build bugs should first be reproduced against unchanged upstream using its supported SDK before proposing a narrowly scoped fix.
+
+## Completed native build and runtime checks
+
+The six-worker incremental build completed, installed Krita 5.4.0-prealpha and
+built the Skrita workspace module. The runtime image also requires
+libqt5sql5-sqlite and the Qt Quick runtime modules listed in the Containerfile.
+The launcher includes the prefix share directory followed by /usr/local/share
+and /usr/share so Qt can read system MIME definitions. HOME, writable XDG paths
+and the resource cache remain private.
+
+The compiled native document test passed a three-layer KRA round trip and
+all 3,072 expected PNG pixels. The input harness passed 25 assertions.
+After startup, overlay stacking and picker lifetime corrections, the full
+workspace passed 107 integrated Xvfb assertions and 9 empty-launch assertions.
+Both lifecycle runs exited normally. The verified module was opened on the
+user's display in a fresh tablet profile. Physical tablet feel and the full
+drawing workflow remain pending user validation.
+
+The Qt offscreen platform crashed during full application startup in this
+environment. The document-service checks use offscreen successfully. Full
+window checks use Xvfb, and the tablet session uses X11 through Xwayland.
+A scripted QApplication.quit() with open documents crashes with the workspace
+both enabled and disabled. Native UI closure passed the revised suite.
+See workspace.md and visual-corrections.md for runtime evidence and limits.

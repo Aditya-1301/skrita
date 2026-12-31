@@ -35,7 +35,7 @@ with tempfile.TemporaryDirectory(prefix="skrita-launcher-") as directory:
                         "XDG_RUNTIME_DIR":"runtime", "TMPDIR":"tmp"}.items():
         assert output["env"][key] == str(profile / suffix), key
     assert output["args"] == ["--resource-location", str(profile / "resources"), "--version", "a file.kra"]
-    assert output["env"]["XDG_DATA_DIRS"] == str(prefix / "share")
+    assert output["env"]["XDG_DATA_DIRS"] == str(prefix / "share") + ":/usr/local/share:/usr/share"
     assert output["env"]["XDG_CONFIG_DIRS"] == str(profile / "config")
     assert str(stock) not in output["env"]["QT_PLUGIN_PATH"]
     assert str(prefix / "lib/x86_64-linux-gnu/plugins") in output["env"]["QT_PLUGIN_PATH"].split(":")
