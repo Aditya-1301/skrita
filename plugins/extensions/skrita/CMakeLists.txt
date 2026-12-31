@@ -1,0 +1,11 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+set(kritaskrita_SOURCES SkritaWorkspace.cpp)
+include(brushes/BrushPalette.cmake)
+include(layers/CMakeLists.txt)
+kis_add_library(kritaskrita MODULE ${kritaskrita_SOURCES})
+add_subdirectory(brushpuck)
+add_subdirectory(lagoon)
+add_subdirectory(colourpuck)
+target_link_libraries(kritaskrita kritaui)
+install(TARGETS kritaskrita DESTINATION ${KRITA_PLUGIN_INSTALL_DIR})
+install(FILES skrita.action DESTINATION ${KDE_INSTALL_DATADIR}/krita/actions)

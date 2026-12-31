@@ -1,0 +1,84 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+#ifndef SKRITA_WORKSPACE_H
+#define SKRITA_WORKSPACE_H
+
+#include <KisActionPlugin.h>
+#include <QHash>
+#include <QPointer>
+#include <QRect>
+#include <QVariant>
+
+class QAction;
+class QLabel;
+class QToolBar;
+class KisAction;
+class KisMainWindow;
+class KisDocument;
+
+/** One instance per KisViewManager. No document or canvas ownership. */
+class SkritaWorkspace : public KisActionPlugin
+{
+    Q_OBJECT
+public:
+    SkritaWorkspace(QObject *parent, const QVariantList &);
+    ~SkritaWorkspace() override;
+
+    QWidget *overlayParent() const;
+    KisDocument *activeDocument() const;
+    bool isActive() const { return m_active; }
+
+    // Register only implemented components. Widgets must be child overlays;
+    // their own controllers implement pointer ownership, previews and focus.
+    bool registerOverlay(const QString &id, QWidget *widget, const QRect &defaultGeometry,
+                         QAction *toggle = nullptr);
+    void saveOverlay(const QString &id); // Call after a completed move/visibility change.
+
+public Q_SLOTS:
+    void toggleWorkspace();
+    void restoreNormalWorkspace();
+    void resetLayout();
+
+Q_SIGNALS:
+    // Direct connections required: restore previews/release owned captures before return.
+    void cancelInteractions();
+    void documentContextChanged();
+    void workspaceActiveChanged(bool active);
+    void layoutReset();
+
+protected:
+    bool eventFilter(QObject *watched, QEvent *event) override;
+
+private:
+    void initialize();
+    void enterWorkspace();
+    void updateDocument();
+    void checkShortcut();
+    void clampOverlays();
+    void showOverlays();
+    void exitCanvasOnly();
+    QAction *nativeAction(const char *id) const;
+    void addNativeAction(const char *id);
+    bool saveNormal();
+    bool loadNormal();
+    void makeNormalReachable();
+
+    struct Overlay {
+        QPointer<QWidget> widget;
+        QRect defaults;
+        bool visible = true;
+    };
+    QPointer<KisMainWindow> m_window;
+    QPointer<QToolBar> m_toolbar;
+    QPointer<QLabel> m_title;
+    KisAction *m_toggle = nullptr;
+    KisAction *m_restore = nullptr;
+    KisAction *m_reset = nullptr;
+    QHash<QString, Overlay> m_overlays;
+    QMetaObject::Connection m_modifiedConnection;
+    QString m_normalKey;
+    bool m_active = false;
+    bool m_initialized = false;
+    bool m_pendingRecovery = false;
+    bool m_settingShortcut = false;
+};
+#endif

@@ -1,0 +1,218 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+#include "BrushPuck.h"
+#include "Gesture.h"
+#include "../SkritaWorkspace.h"
+#include <KisViewManager.h>
+#include <KisDocument.h>
+#include <kis_canvas_resource_provider.h>
+#include <kis_node.h>
+#include <KoCanvasResourceProvider.h>
+#include <QApplication>
+#include <QAction>
+#include <QDoubleSpinBox>
+#include <QFormLayout>
+#include <QKeyEvent>
+#include <QMouseEvent>
+#include <QPainter>
+#include <QPointer>
+#include <QPushButton>
+#include <QTabletEvent>
+#include <QTimer>
+#include <QVBoxLayout>
+
+namespace {
+class BrushPuck final : public QWidget {
+public:
+    BrushPuck(SkritaWorkspace *workspace, KisViewManager *view)
+        : QWidget(workspace->overlayParent()), ws(workspace), vm(view) {
+        setFocusPolicy(Qt::StrongFocus);
+        setAccessibleName(tr("Brush size and opacity puck"));
+        setToolTip(tr("Drag horizontally: size. Vertically: opacity. Click: numeric values. Lower grip: move."));
+        setAttribute(Qt::WA_AcceptTouchEvents, false);
+        qApp->installEventFilter(this);
+        connect(ws, &SkritaWorkspace::cancelInteractions, this, [this] { cancel(); }, Qt::DirectConnection);
+        connect(ws, &SkritaWorkspace::documentContextChanged, this, [this] { bindDocument(); });
+        connect(ws, &SkritaWorkspace::workspaceActiveChanged, this, [this](bool) { update(); });
+        auto *r = resources();
+        if (r && r->resourceManager()) connect(r->resourceManager(), &KoCanvasResourceProvider::canvasResourceChanged, this, [this](int, const QVariant &) { update(); });
+        bindDocument();
+    }
+    ~BrushPuck() override { cancel(); qApp->removeEventFilter(this); }
+private:
+    KisCanvasResourceProvider *resources() const { return vm ? vm->canvasResourceProvider() : nullptr; }
+    bool editable() const {
+        return ws && ws->isActive() && document && document->isReadWrite() && vm && vm->activeNode() && vm->activeNode()->hasEditablePaintDevice() && resources();
+    }
+    void bindDocument() {
+        cancel();
+        disconnect(destroyConnection);
+        document = ws->activeDocument();
+        if (document) destroyConnection = connect(document, &QObject::destroyed, this, [this] { cancel(); document = nullptr; update(); });
+        update();
+    }
+    void restoreFocus() { if (previousFocus && previousFocus->isVisible()) previousFocus->setFocus(Qt::OtherFocusReason); previousFocus = nullptr; }
+    void values(double size, double opacity) { if (resources()) { resources()->setSize(size); resources()->setOpacity(opacity / 100.0); } update(); }
+    void cancel() {
+        if (pressed) { cancelledTail = true; pressed = false; if (!moving) values(startSize, startOpacity); else move(startPosition); releaseOwned(); restoreFocus(); }
+        if (editor) { editor->hide(); editor->deleteLater(); editor = nullptr; restoreFocus(); }
+        update();
+    }
+    void releaseOwned() { if (QWidget::mouseGrabber() == this) releaseMouse(); }
+    bool begin(QPointF global, bool pen, qint64 id, bool grip) {
+        if (pressed || cancelledTail || editor || !editable()) return false;
+        previousFocus = QApplication::focusWidget();
+        startSize = resources()->size(); startOpacity = resources()->opacity() * 100;
+        origin = global; startPosition = pos(); moving = grip; axis = SkritaBrush::Axis::None;
+        tablet = pen; pointer = id; pressed = true;
+        grabMouse();
+        if (QWidget::mouseGrabber() != this) { cancel(); return false; }
+        setFocus(Qt::OtherFocusReason); update(); return true;
+    }
+    void drag(QPointF global) {
+        if (!pressed) return;
+        if (!editable()) { cancel(); return; }
+        QPointF d = global - origin;
+        if (moving) {
+            QPoint p = startPosition + d.toPoint();
+            p.setX(qBound(0, p.x(), qMax(0, parentWidget()->width() - width())));
+            p.setY(qBound(0, p.y(), qMax(0, parentWidget()->height() - height()))); move(p);
+        } else {
+            if (axis == SkritaBrush::Axis::None) axis = SkritaBrush::axis(d.x(), d.y());
+            if (axis == SkritaBrush::Axis::Size) values(SkritaBrush::size(startSize, d.x()), startOpacity);
+            if (axis == SkritaBrush::Axis::Opacity) values(startSize, SkritaBrush::opacity(startOpacity, d.y()));
+        }
+        update();
+    }
+    void finish() {
+        if (!pressed) return;
+        bool click = !moving && axis == SkritaBrush::Axis::None;
+        pressed = false; releaseOwned();
+        if (moving) ws->saveOverlay(QStringLiteral("brush_puck"));
+        if (click) openEditor(); else restoreFocus();
+        update();
+    }
+    void openEditor() {
+        if (editor || !editable()) return;
+        if (!previousFocus) previousFocus = QApplication::focusWidget();
+        auto *panel = new QWidget(parentWidget()); editor = panel;
+        panel->setAutoFillBackground(true); panel->setAccessibleName(tr("Brush numeric controls"));
+        auto *layout = new QFormLayout(panel);
+        auto *size = new QDoubleSpinBox(panel); size->setRange(1, 1000); size->setSuffix(tr(" px")); size->setValue(resources()->size()); size->setAccessibleName(tr("Size in document pixels"));
+        auto *opacity = new QDoubleSpinBox(panel); opacity->setRange(0, 100); opacity->setSuffix(tr(" %")); opacity->setValue(resources()->opacity()*100); opacity->setAccessibleName(tr("Opacity percent"));
+        size->setMinimumHeight(44); opacity->setMinimumHeight(44);
+        layout->addRow(tr("Size"), size); layout->addRow(tr("Opacity"), opacity);
+        auto *apply = new QPushButton(tr("Apply"), panel); auto *discard = new QPushButton(tr("Cancel"), panel);
+        apply->setMinimumHeight(44); discard->setMinimumHeight(44); layout->addRow(apply, discard);
+        auto commit = [this, size, opacity] { if (editable()) values(size->value(), opacity->value()); cancel(); };
+        connect(apply, &QPushButton::clicked, this, commit);
+        connect(discard, &QPushButton::clicked, this, [this] { cancel(); });
+        panel->adjustSize(); panel->move(qBound(0, x(), qMax(0,parentWidget()->width()-panel->width())), qBound(0,y()+height(),qMax(0,parentWidget()->height()-panel->height())));
+        panel->show(); panel->raise(); size->setFocus(); size->selectAll();
+    }
+    bool eventFilter(QObject *object, QEvent *event) override {
+        const auto type = event->type();
+        if (cancelledTail && (type == QEvent::TabletPress ||
+            (type == QEvent::MouseButtonPress && static_cast<QMouseEvent *>(event)->source() == Qt::MouseEventNotSynthesized))) cancelledTail = false;
+        if ((pressed || editor) && (type == QEvent::ApplicationDeactivate || type == QEvent::WindowDeactivate || type == QEvent::TouchCancel)) cancel();
+        if (object == this && ((type == QEvent::UngrabMouse && pressed) || type == QEvent::Hide)) cancel();
+        if ((pressed || editor) && type == QEvent::KeyPress) {
+            auto *key = static_cast<QKeyEvent *>(event);
+            if (key->key() == Qt::Key_Escape) { cancel(); return true; }
+            if (editor && (key->key() == Qt::Key_Return || key->key() == Qt::Key_Enter)) {
+                const auto boxes = editor->findChildren<QDoubleSpinBox *>();
+                for (auto *box : boxes) box->interpretText();
+                if (editable() && boxes.size() == 2) {
+                    values(boxes[0]->value(), boxes[1]->value());
+                }
+                cancel();
+                return true;
+            }
+            // Keep painting shortcuts away from the canvas while editing/captured.
+            if (pressed) return true;
+        }
+        if (editor && type == QEvent::ShortcutOverride) { event->accept(); return true; }
+        if (editor && (type == QEvent::MouseButtonPress || type == QEvent::TabletPress)) {
+            auto *target = qobject_cast<QWidget *>(object);
+            if (target && target != editor && !editor->isAncestorOf(target)) {
+                tablet = type == QEvent::TabletPress;
+                if (tablet) pointer = static_cast<QTabletEvent *>(event)->uniqueId();
+                cancel(); cancelledTail = true; return true;
+            }
+        }
+        if (type == QEvent::TabletPress || type == QEvent::TabletMove || type == QEvent::TabletRelease) {
+            auto *e = static_cast<QTabletEvent *>(event);
+            if (pressed || cancelledTail) {
+                if (!tablet || e->uniqueId() != pointer) return true;
+                if (type == QEvent::TabletRelease) { if (pressed) { drag(e->globalPosF()); finish(); } cancelledTail = false; suppressMouse = true; QTimer::singleShot(250, this, [this] { if (!pressed) suppressMouse = false; }); }
+                else if (pressed) drag(e->globalPosF());
+                e->accept(); return true;
+            }
+            if (object == this && type == QEvent::TabletPress && e->button() == Qt::LeftButton && !(e->buttons() & ~Qt::LeftButton)) {
+                suppressMouse = true; begin(e->globalPosF(), true, e->uniqueId(), e->posF().y() >= 64); e->accept(); return true;
+            }
+        }
+        if (type == QEvent::MouseButtonPress || type == QEvent::MouseMove || type == QEvent::MouseButtonRelease) {
+            auto *e = static_cast<QMouseEvent *>(event);
+            if (e->source() != Qt::MouseEventNotSynthesized && suppressMouse && (pressed || cancelledTail)) { e->accept(); return true; }
+            if (pressed || cancelledTail) {
+                if (tablet) return true;
+                if (type == QEvent::MouseButtonRelease && e->button() == Qt::LeftButton) { if (pressed) { drag(e->screenPos()); finish(); } cancelledTail = false; }
+                else if (pressed && type == QEvent::MouseMove) drag(e->screenPos());
+                e->accept(); return true;
+            }
+            if (object == this && type == QEvent::MouseButtonPress && e->source() == Qt::MouseEventNotSynthesized) {
+                suppressMouse = false;
+                if (e->button() == Qt::LeftButton && e->buttons() == Qt::LeftButton) begin(e->screenPos(), false, 0, e->localPos().y() >= 64);
+                return true;
+            }
+        }
+        return QWidget::eventFilter(object, event);
+    }
+    bool event(QEvent *event) override {
+        // Let every application filter see an unowned tail before consuming it
+        // locally. Another overlay may own it regardless of filter install order.
+        switch (event->type()) {
+        case QEvent::TabletPress:
+        case QEvent::TabletMove:
+        case QEvent::TabletRelease:
+        case QEvent::MouseButtonPress:
+        case QEvent::MouseMove:
+        case QEvent::MouseButtonRelease:
+            event->accept(); return true;
+        default:
+            return QWidget::event(event);
+        }
+    }
+    void keyPressEvent(QKeyEvent *e) override {
+        if (e->key() == Qt::Key_Space || e->key() == Qt::Key_Return) { openEditor(); e->accept(); } else QWidget::keyPressEvent(e);
+    }
+    void paintEvent(QPaintEvent *) override {
+        QPainter p(this); p.setRenderHint(QPainter::Antialiasing);
+        p.setPen(hasFocus() ? QColor("#5aabdc") : QColor("#aaaaaa")); p.setBrush(editable() ? QColor("#383838") : QColor("#666666"));
+        p.drawEllipse(QRectF(12, 0, 64, 64)); p.setPen(Qt::white);
+        QString label = resources() ? tr("%1 px\n%2 %").arg(resources()->size(),0,'f',1).arg(resources()->opacity()*100,0,'f',1) : tr("Brush");
+        if (pressed && !moving) label += axis == SkritaBrush::Axis::Size ? tr("\nSize ↔") : axis == SkritaBrush::Axis::Opacity ? tr("\nOpacity ↕") : tr("\nDrag");
+        p.drawText(QRect(0,0,88,64),Qt::AlignCenter,label);
+        p.fillRect(QRect(22,64,44,44),QColor("#383838")); p.drawText(QRect(22,64,44,44),Qt::AlignCenter,tr("⠿"));
+    }
+    QPointer<SkritaWorkspace> ws;
+    QPointer<KisViewManager> vm;
+    QPointer<KisDocument> document;
+    QPointer<QWidget> editor, previousFocus;
+    QMetaObject::Connection destroyConnection;
+    bool pressed = false, moving = false, tablet = false, cancelledTail = false, suppressMouse = false;
+    qint64 pointer = 0;
+    QPointF origin;
+    QPoint startPosition;
+    double startSize = 1, startOpacity = 100;
+    SkritaBrush::Axis axis = SkritaBrush::Axis::None;
+};
+}
+QWidget *registerSkritaBrushPuck(SkritaWorkspace *workspace, KisViewManager *view) {
+    if (!workspace || !view || !workspace->overlayParent()) return nullptr;
+    auto *puck = new BrushPuck(workspace, view);
+    auto *toggle = new QAction(QObject::tr("Brush controls"), puck);
+    toggle->setObjectName(QStringLiteral("skrita_toggle_brush_puck"));
+    if (!workspace->registerOverlay(QStringLiteral("brush_puck"), puck, QRect(60,72,88,108), toggle)) { delete puck; return nullptr; }
+    return puck;
+}
