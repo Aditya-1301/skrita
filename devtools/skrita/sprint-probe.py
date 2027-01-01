@@ -296,6 +296,7 @@ class Probe(Extension):
                 check_new_drawing(doc)
             window_menu = w.findChild(QToolButton, 'skrita_window_button')
             controls = {a.objectName(): a for a in window_menu.menu().actions() if a.isCheckable()}
+            toolbar = w.findChild(QWidget, 'skrita_overlay_toolbar')
             restored = ('skrita_show_toolbar', 'skrita_show_lagoon', 'skrita_show_brush_puck',
                         'skrita_show_brush_properties')
             if phase == 'read':
@@ -307,6 +308,7 @@ class Probe(Extension):
                 for key in reversed(restored):
                     controls[key].trigger()
                 yield 300
+                assert toolbar.isVisible() and toolbar.y() == int((out / 'toolbar-y').read_text())
                 print('PASS Window preferences survived restart', flush=True)
             check_pressure(w, phase == 'read')
             yield 400
@@ -384,6 +386,12 @@ class Probe(Extension):
                 doc.waitForDone()
                 assert not doc.modified() and doc.activeNode().opacity() == 176
                 state.write_text(json.dumps(snapshot(doc)))
+                grip = toolbar.findChild(QToolButton, 'skrita_move_toolbar')
+                y = toolbar.y()
+                QTest.mousePress(grip, Qt.LeftButton, pos=grip.rect().center())
+                QTest.mouseRelease(grip, Qt.LeftButton, pos=grip.rect().center() + QPoint(0, 80))
+                assert toolbar.y() == y + 80
+                (out / 'toolbar-y').write_text(str(toolbar.y()))
                 for key in restored:
                     controls[key].trigger()
                 yield 400

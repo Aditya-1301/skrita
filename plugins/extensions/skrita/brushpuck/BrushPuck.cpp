@@ -180,7 +180,7 @@ private:
         return QWidget::eventFilter(object, event);
     }
     bool event(QEvent *event) override {
-        if (event->type() == QEvent::Resize) setMask(QRegion(rect().adjusted(2,2,-2,-2),QRegion::Ellipse));
+        if (event->type() == QEvent::Resize) setMask(QRegion(rect().adjusted(2,2,-2,-2),QRegion::Ellipse) | QRect(84,0,24,24));
         if (event->type() == QEvent::Show || event->type() == QEvent::Hide) {
             if (auto *toggle=findChild<QAction *>(QStringLiteral("skrita_toggle_brush_puck"))) toggle->setChecked(!isHidden());
         }

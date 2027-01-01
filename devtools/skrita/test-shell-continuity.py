@@ -56,8 +56,9 @@ else:
     import json
     import traceback
     from krita import Krita, Extension
+    from PyQt5.QtTest import QTest
     from PyQt5.QtCore import QObject, QEvent, QTimer, QCoreApplication, Qt, QSettings, QByteArray, QPoint, QElapsedTimer
-    from PyQt5.QtWidgets import QApplication, QWidget, QAction, QToolBar, QDockWidget, QToolButton, QAbstractButton, QTreeView, QSpinBox, QMdiSubWindow, QMessageBox, QFileDialog
+    from PyQt5.QtWidgets import QApplication, QWidget, QAction, QTabBar, QToolBar, QDockWidget, QToolButton, QAbstractButton, QTreeView, QSpinBox, QMdiSubWindow, QMessageBox, QFileDialog
 
     checks = []
     output = Path(os.environ['SKRITA_TEST_OUTPUT'])
@@ -103,7 +104,7 @@ else:
 
         def shell(self, w, label, empty=False):
             check(w.menuBar().isHidden() and w.statusBar().isHidden(), label + ': native menu/status hidden')
-            check([b.objectName() for b in w.findChildren(QToolBar) if not b.isHidden()] == ['skrita_menu_bar', 'skrita_compact_toolbar'], label + ': only Skrita menu and toolbar')
+            check(sorted(b.objectName() for b in w.findChildren(QToolBar) if not b.isHidden()) == ['skrita_compact_toolbar', 'skrita_menu_bar'], label + ': only Skrita menu and toolbar')
             check(all(d.isHidden() for d in w.findChildren(QDockWidget)), label + ': all native dockers hidden')
             check(not any(a.objectName() in ('skrita_toggle_workspace', 'skrita_restore_normal_workspace') for a in (w.actions() + w.findChildren(QAction))), label + ': no stock workspace actions')
             surface = w.findChild(QWidget, 'skrita_empty_shell')
@@ -241,7 +242,7 @@ else:
                 menu = button.menu()
                 items = {a.objectName(): a for a in menu.actions() if a.isCheckable()}
                 panels = {
-                    'skrita_show_toolbar': 'skrita_compact_toolbar',
+                    'skrita_show_toolbar': 'skrita_overlay_toolbar',
                     'skrita_show_lagoon': 'skrita_overlay_lagoon',
                     'skrita_toggle_favourites': 'skrita_overlay_favourites',
                     'skrita_toggle_layers': 'skrita_overlay_layers',
@@ -253,6 +254,36 @@ else:
                 }
                 check(items.keys() == panels.keys(), 'Window menu covers all workspace surfaces')
                 widgets = {key: w.findChild(QWidget, name) for key, name in panels.items()}
+                bar = widgets['skrita_show_toolbar']
+                strip = w.findChild(QToolBar, 'skrita_menu_bar')
+                check(bar.parentWidget() == w.centralWidget() and bar.mapToGlobal(QPoint()).y() >
+                      strip.mapToGlobal(strip.rect().bottomLeft()).y(), 'toolbar floats below the fixed menu')
+                for tabs in w.centralWidget().findChildren(QTabBar):
+                    if tabs.isVisible() and tabs.parentWidget().inherits('QMdiArea'):
+                        check(bar.mapToGlobal(QPoint()).y() > tabs.mapToGlobal(tabs.rect().bottomLeft()).y(),
+                              'default toolbar clears document tabs')
+                canvas_rect = w.centralWidget().geometry()
+                grip = bar.findChild(QToolButton, 'skrita_move_toolbar')
+                origin = bar.pos()
+                QTest.mousePress(grip, Qt.LeftButton, pos=grip.rect().center())
+                QTest.mouseRelease(grip, Qt.LeftButton, pos=grip.rect().center() + QPoint(0, 140))
+                yield
+                pump()
+                check(bar.pos() == origin + QPoint(0, 140), 'toolbar can be moved over the canvas')
+                QTest.mouseClick(bar.findChild(QToolButton, 'skrita_close_toolbar'), Qt.LeftButton)
+                yield
+                pump()
+                check(not bar.isVisible() and not items['skrita_show_toolbar'].isChecked()
+                      and button.isVisible() and canvas_rect == w.centralWidget().geometry(),
+                      'corner close leaves menu and canvas unchanged')
+                items['skrita_show_toolbar'].trigger()
+                yield
+                pump()
+                check(bar.pos() == origin + QPoint(0, 140), 'reopened toolbar remembers position')
+                action(w, 'skrita_reset_layout').trigger()
+                yield
+                pump()
+                check(bar.pos() == origin, 'reset restores default toolbar position')
                 menu.popup(button.mapToGlobal(button.rect().bottomLeft()))
                 yield
                 pump()
@@ -275,7 +306,11 @@ else:
                 toggle.trigger()
                 for key, item in items.items():
                     for show in (True, False):
-                        item.trigger()
+                        corner = widgets[key].findChild(QToolButton, key.replace('skrita_show_', 'skrita_close_'))
+                        if not show and key.startswith('skrita_show_') and corner:
+                            QTest.mouseClick(corner, Qt.LeftButton)
+                        else:
+                            item.trigger()
                         yield
                         pump()
                         check(button.isVisible() and widgets[key].isVisible() == show and item.isChecked() == show,

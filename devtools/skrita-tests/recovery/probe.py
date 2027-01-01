@@ -81,8 +81,8 @@ def wait_until(test, label, timeout=12):
 
 def shell(w, label):
     check(w.menuBar().isHidden() and w.statusBar().isHidden(), label + ': native menu/status hidden')
-    check([b.objectName() for b in w.findChildren(QToolBar) if not b.isHidden()]
-          == ['skrita_menu_bar', 'skrita_compact_toolbar'], label + ': only Skrita menu and toolbar')
+    check(sorted(b.objectName() for b in w.findChildren(QToolBar) if not b.isHidden())
+          == ['skrita_compact_toolbar', 'skrita_menu_bar'], label + ': only Skrita menu and toolbar')
     check(all(d.isHidden() for d in w.findChildren(QDockWidget)), label + ': native dockers hidden')
     check(w.findChild(QWidget, 'skrita_empty_shell') is not None, label + ': Skrita shell installed')
 

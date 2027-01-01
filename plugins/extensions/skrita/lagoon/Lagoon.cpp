@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+#include "../FloatingPanel.h"
 #include "Lagoon.h"
 #include "../brushes/PaletteStyle.h"
 #include <QRegion>
@@ -55,10 +56,13 @@ public:
         connect(ws, &SkritaWorkspace::layoutReset, this, [this] { cancel(); place(); });
         document = ws->activeDocument();
         if (document) connect(document, &QObject::destroyed, this, [this] { cancel(); });
+        grip = new Skrita::PanelGrip(ws, this, "lagoon", tr("Move lagoon"));
+        grip->setFixedSize(22, 22);
         place();
     }
     ~Lagoon() override { cancel(); qApp->removeEventFilter(this); }
 private:
+    Skrita::PanelGrip *grip = nullptr;
     enum Mode { Closed, Fan, Navigation } mode = Closed;
     QPointer<SkritaWorkspace> ws;
     QPointer<KisViewManager> vm;
@@ -123,7 +127,7 @@ private:
     QRegion interactionRegion() const {
         const QPoint c = origin().toPoint();
         QRegion region(QRect(c.x()-26,c.y()-26,52,52), QRegion::Ellipse);
-        if (mode == Closed) return region;
+        if (mode == Closed) return region | QRect(0,0,22,22) | QRect(50,0,22,22);
         // Only visible controls and the short route from the hub receive input.
         // The rest of the canvas and neighbouring palettes remain clickable.
         if (mode == Navigation || rows()) {
@@ -140,8 +144,19 @@ private:
     }
     void place() {
         if (!parentWidget()) return;
-        if (mode == Closed) setGeometry(0, std::max(0, parentWidget()->height()-72),72,72);
-        else setGeometry(parentWidget()->rect());
+        if (!grip) return;
+        const auto bounds = parentWidget()->rect();
+        if (mode == Closed) {
+            resize(72, 72);
+            grip->place(QPoint(0, bounds.height() - 72));
+        } else {
+            // Expand up and right from the moved hub, keeping the fan reachable.
+            const int left = qMin(x(), qMax(0, bounds.width() - 420));
+            const int bottom = qMin(bounds.height(), qMax(y() + height(), 340));
+            setGeometry(left, 0, bounds.width() - left, bottom);
+        }
+        grip->setVisible(mode == Closed);
+        if (auto close = findChild<QToolButton *>("skrita_close_lagoon")) close->setVisible(mode == Closed);
         setMask(interactionRegion());
         update();
     }
@@ -160,6 +175,7 @@ private:
     void hover(QPoint global) {
         if (down || keyboardOpen || !isVisible() || !ws || !ws->isActive()) return;
         const QPoint local = mapFromGlobal(global);
+        if (mode == Closed && childAt(local)) return;
         const auto delta = local - origin();
         const bool inside = mode == Closed ? SkritaLagoon::hub(delta.x(),delta.y()) : interactionRegion().contains(local);
         if (inside) {
@@ -298,9 +314,7 @@ private:
         return QWidget::eventFilter(watched, e);
     }
     bool event(QEvent *e) override {
-        if (e->type() == QEvent::Show ||
-            (mode == Closed && (e->type() == QEvent::Resize || e->type() == QEvent::Move) && parentWidget() &&
-             geometry() != QRect(0,std::max(0,parentWidget()->height()-72),72,72)))
+        if (e->type() == QEvent::Show)
             QTimer::singleShot(0, this, [this] { place(); });
         if (e->type() == QEvent::FocusOut && !down && mode != Closed) { oldFocus.clear(); finish(); }
         if (e->type() == QEvent::Enter && QApplication::mouseButtons() == Qt::NoButton) hover(QCursor::pos());

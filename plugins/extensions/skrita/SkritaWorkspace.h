@@ -14,6 +14,7 @@
 class QAction;
 class QLabel;
 class QMenu;
+namespace Skrita { class PanelGrip; }
 class SkritaColourPuck;
 class QToolBar;
 class KisAction;
@@ -62,6 +63,7 @@ private:
     void checkShortcut();
     void clampOverlays();
     void fitToolbar();
+    void placeToolbar();
     void setupWindowMenu(QMenu *menu, SkritaColourPuck *colour);
     void restoreEditors();
     void showOverlays();
@@ -86,6 +88,8 @@ private:
     QHash<QWidget *, QPointer<QAction>> m_panelActions;
     QList<QPointer<QAction>> m_editorActions;
     bool m_changingDocument = false;
+    QPointer<QWidget> m_toolbarPanel;
+    Skrita::PanelGrip *m_toolbarGrip = nullptr;
     QPointer<QToolBar> m_toolbar;
     QPointer<QLabel> m_title;
     QPointer<QWidget> m_emptyShell;

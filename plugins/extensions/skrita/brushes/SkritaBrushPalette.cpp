@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+#include "../FloatingPanel.h"
 #include "SkritaBrushPalette.h"
 #include "PaletteStyle.h"
 #include "../SkritaWorkspace.h"
@@ -417,6 +418,8 @@ public:
         auto *pickLayout = new QVBoxLayout(picker); pickLayout->setContentsMargins(8, 6, 8, 8);
         auto *libraryHeader = new QHBoxLayout;
         auto *title = new QLabel(tr("Brush Library"), picker); QFont titleFont = title->font(); titleFont.setBold(true); title->setFont(titleFont);
+        libraryGrip = new Skrita::PanelGrip(ws, picker, "brush_library", tr("Move Brush Library"));
+        libraryHeader->addWidget(libraryGrip);
         libraryHeader->addWidget(title, 1);
         auto *dismiss = button(tr("Close Brush Library"), tr("Close Brush Library"));
         dismiss->setIcon(SkritaVisual::icon(SkritaVisual::Close)); libraryHeader->addWidget(dismiss); pickLayout->addLayout(libraryHeader);
@@ -895,8 +898,7 @@ private:
         const int right = x() + width() + 8;
         const int left = x() - size.width() - 8;
         const int desiredX = right + size.width() <= parentWidget()->width() ? right : (left >= 0 ? left : right);
-        picker->move(qBound(0, desiredX, qMax(0, parentWidget()->width() - size.width())),
-                     qBound(0, y(), qMax(0, parentWidget()->height() - size.height())));
+        libraryGrip->place(QPoint(desiredX, y()));
     }
     void acceptPicker() {
         if (!picker) return;
@@ -942,6 +944,7 @@ private:
     QRect resizeStart;
     QGridLayout *tiles = nullptr;
     // Sibling overlay may be deleted before the favourites during window teardown.
+    Skrita::PanelGrip *libraryGrip = nullptr;
     QPointer<QWidget> picker;
     QPointer<KisPresetChooser> chooser;
     ReleaseButton *libraryButton = nullptr;

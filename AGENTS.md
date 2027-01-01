@@ -11,6 +11,7 @@ Skrita is a canvas-first desktop painting workspace built on Krita. Autodesk Ske
 
 ## Workspace behaviour
 
+- Keep File and Window in a dedicated fixed header row. The drawing toolbar floats independently over the canvas below the document tabs. Give each floating surface a drag handle and a corner × that hides just that surface. Restore it from Window at its saved position. Verify the rendered layout and hit targets, including with the toolbar hidden.
 - The top menu bar must let the artist independently hide and restore every optional workspace surface, including the toolbar, lagoon, brush strip, brush library, brush properties, brush and colour pucks, colour palette and Layers. Inventory new surfaces as they are added. Keep a reachable way to restore hidden controls without resetting the layout.
 - Keep menu checks, toolbar buttons, close controls and actual visibility synchronized. Preserve placement and visibility across document changes and restarts. Test a cleared canvas, then restore one component at a time. Hiding UI must preserve tool selection, brush settings, artwork and undo history.
 - Keep visibility separate from tool activation and optional feature availability. Opening brush controls must not select a different brush. A pen gesture belongs to the control or canvas where it began. Verify no stray marks, duplicate clicks or stuck input on release or cancellation.

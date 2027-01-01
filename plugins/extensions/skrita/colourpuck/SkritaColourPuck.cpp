@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+#include "../FloatingPanel.h"
 #include "SkritaColourPuck.h"
 #include "ColourInteraction.h"
 #include "../brushes/PaletteStyle.h"
@@ -175,6 +176,7 @@ struct SkritaColourPuck::Private {
     QPointer<QWidget> focus, canvas;
     QPointer<QWidget> puck;
     QPointer<QFrame> panel;
+    Skrita::PanelGrip *panelGrip = nullptr;
     QPointer<QPushButton> swatch, previous, current, grip, apply;
     QElapsedTimer lastTablet;
     qint64 movePointer=0;
@@ -252,12 +254,20 @@ SkritaColourPuck *SkritaColourPuck::create(SkritaWorkspace *w,KisViewManager *v)
 SkritaColourPuck::SkritaColourPuck(SkritaWorkspace *w,KisViewManager *v):QObject(w),d(new Private) {
     d->q=this;d->workspace=w;d->view=v;
     d->puck=new QWidget(w->overlayParent()); SkritaVisual::apply(d->puck);
-    d->puck->setMask(QRegion(QRect(2,2,104,104),QRegion::Ellipse));
+    d->puck->setMask(QRegion(QRect(2,2,104,104),QRegion::Ellipse) | QRect(84,0,24,24));
     d->puck->setAccessibleName(tr("Foreground colour puck"));
     d->swatch=new ColourFace(d->puck);d->swatch->setGeometry(0,0,108,108);
     d->grip=new PuckGrip(d->puck);d->grip->setGeometry(0,92,108,16);d->grip->setAccessibleName(tr("Move colour puck"));d->grip->setToolTip(tr("Drag the rim to move colour"));d->grip->installEventFilter(this);
     d->panel=new QFrame(w->overlayParent());d->panel->setObjectName(QStringLiteral("skrita_colour_selector"));d->panel->setAccessibleName(tr("Foreground colour selector"));d->panel->setFrameShape(QFrame::StyledPanel);d->panel->setAutoFillBackground(true);SkritaVisual::apply(d->panel);
     auto *outer=new QVBoxLayout(d->panel);outer->setContentsMargins(0,0,0,0);
+    auto header = new QHBoxLayout;
+    d->panelGrip = new Skrita::PanelGrip(w, d->panel, "colour_editor", tr("Move Colour Editor"));
+    header->addWidget(d->panelGrip);
+    header->addWidget(new QLabel(tr("Colour Editor"), d->panel), 1);
+    auto close = Skrita::closeButton(d->panel, "colour_editor", tr("Close Colour Editor"));
+    connect(close, &QToolButton::clicked, this, &SkritaColourPuck::cancel);
+    header->addWidget(close);
+    outer->addLayout(header);
     auto *scroll=new QScrollArea(d->panel);scroll->setWidgetResizable(true);outer->addWidget(scroll);
     auto *content=new QWidget;SkritaVisual::apply(content);scroll->setWidget(content);
     auto *box=new QVBoxLayout(content);box->addWidget(new QLabel(tr("Foreground colour"),content));d->wheel=new Wheel(d->panel);d->wheel->setObjectName(QStringLiteral("skrita_colour_wheel"));box->addWidget(d->wheel,0,Qt::AlignHCenter);
@@ -315,7 +325,8 @@ void SkritaColourPuck::openSelector(){
     d->previous->setStyleSheet(QString("background:%1").arg(d->view->canvasBase()->displayRendererInterface()->toQColor(d->original).name()));d->sync();
     d->panel->resize(390,qMin(620,d->workspace->overlayParent()->height()));QRect bounds=d->workspace->overlayParent()->rect();
     d->panel->resize(qMin(390,bounds.width()),qMin(620,bounds.height()));QPoint pos=d->puck->geometry().topRight()+QPoint(8,0);
-    pos.setX(qBound(0,pos.x(),qMax(0,bounds.width()-d->panel->width())));pos.setY(qBound(0,pos.y(),qMax(0,bounds.height()-d->panel->height())));d->panel->move(pos);d->panel->show();d->panel->raise();d->entry->setFocus();
+    d->panelGrip->place(pos);
+    d->panel->show();d->panel->raise();d->entry->setFocus();
 }
 bool SkritaColourPuck::commit(){
     if(!d->editing)return true;

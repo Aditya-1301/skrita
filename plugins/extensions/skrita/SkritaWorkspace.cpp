@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "SkritaWorkspace.h"
 #include "CanvasTools.h"
+#include "FloatingPanel.h"
 #include "DocumentTools.h"
 #include "NewDrawing.h"
 #include "PenPressure.h"
@@ -38,6 +39,7 @@
 #include <kis_canvas_resource_provider.h>
 #include <QMenuBar>
 #include <QMdiSubWindow>
+#include <QMdiArea>
 #include <QTabBar>
 #include <QHelpEvent>
 #include <QToolTip>
@@ -254,7 +256,19 @@ void SkritaWorkspace::initialize()
         "QToolBar#skrita_menu_bar QToolButton:hover, QToolBar#skrita_menu_bar QToolButton:pressed { background:#c8e3fa; }"
         "QToolBar#skrita_menu_bar QToolButton::menu-indicator { image:none; }"));
     m_window->addToolBar(Qt::TopToolBarArea, m_menuStrip);
-    m_toolbar = new QToolBar(i18n("Skrita"), m_window);
+    // Only the menu strip participates in the main window layout.
+    m_toolbarPanel = new QWidget(overlayParent());
+    m_toolbarPanel->setObjectName(QStringLiteral("skrita_overlay_toolbar"));
+    m_toolbarPanel->setStyleSheet(QStringLiteral(
+        "QWidget#skrita_overlay_toolbar { background:#f1f1f1; border:1px solid #bcbcbc; }"
+        "QToolButton#skrita_close_toolbar:hover { background:#dedede; }"));
+    m_toolbarPanel->setAttribute(Qt::WA_StyledBackground);
+    auto row = new QHBoxLayout(m_toolbarPanel);
+    row->setContentsMargins(1, 1, 1, 1);
+    row->setSpacing(0);
+    m_toolbarGrip = new Skrita::PanelGrip(this, m_toolbarPanel, "toolbar", i18n("Move toolbar"));
+    row->addWidget(m_toolbarGrip);
+    m_toolbar = new QToolBar(i18n("Skrita"), m_toolbarPanel);
     m_toolbar->setObjectName(QStringLiteral("skrita_compact_toolbar"));
     m_toolbar->setMovable(false);
     m_toolbar->setFloatable(false);
@@ -263,12 +277,14 @@ void SkritaWorkspace::initialize()
     m_toolbar->setToolButtonStyle(Qt::ToolButtonIconOnly);
     // Style this toolbar only: keep Krita's canvas and native theme untouched.
     m_toolbar->setStyleSheet(QStringLiteral(
-        "QToolBar#skrita_compact_toolbar { background: #f1f1f1; color: #505050; border: 1px solid #bcbcbc; spacing: 2px; }"
+        "QToolBar#skrita_compact_toolbar { background: #f1f1f1; color: #505050; border: 0; spacing: 2px; }"
         "QToolBar#skrita_compact_toolbar QLabel { color: #505050; }"
         "QToolBar#skrita_compact_toolbar QToolButton { color: #505050; background: transparent; border: 1px solid transparent; border-radius:0px; }"
         "QToolBar#skrita_compact_toolbar QToolButton:hover { background: #ffffff; border-color: #c4c4c4; }"
         "QToolBar#skrita_compact_toolbar QToolButton:checked { background: #c8e3fa; color:#123f69; border-color:#598dbd; border-bottom:3px solid #216ba6; }"));
-    m_window->addToolBar(Qt::TopToolBarArea, m_toolbar);
+    row->addWidget(m_toolbar, 1);
+    auto closeToolbar = Skrita::closeButton(m_toolbarPanel, "toolbar", i18n("Hide toolbar"));
+    row->addWidget(closeToolbar, 0, Qt::AlignTop);
     // Reuse the native New action so Ctrl+N, File and the empty screen agree.
     if (auto action = nativeAction("file_new")) {
         if (disconnect(action, SIGNAL(triggered(bool)), m_window, SLOT(slotFileNew()))) {
@@ -304,19 +320,21 @@ void SkritaWorkspace::initialize()
     windows->setObjectName(QStringLiteral("skrita_window_menu"));
     windowButton->setMenu(windows);
     for (auto button : {file, windowButton}) {
-        button->setMinimumSize(44, 44);
+        button->setMinimumSize(44, 32);
         button->setFocusPolicy(Qt::TabFocus);
         m_menuStrip->addWidget(button);
     }
     m_toolbarToggle = windows->addAction(i18n("Toolbar"));
     m_toolbarToggle->setObjectName(QStringLiteral("skrita_show_toolbar"));
     m_toolbarToggle->setCheckable(true);
+    connect(closeToolbar, &QToolButton::clicked, m_toolbarToggle, &QAction::trigger);
     QScopedPointer<QSettings> preferences(settings(nullptr));
     m_toolbarToggle->setChecked(preferences->value("overlays/toolbar/visible", true).toBool());
     connect(m_toolbarToggle, &QAction::triggered, this, [this](bool visible) {
         QScopedPointer<QSettings> cfg(settings(nullptr));
         cfg->setValue("overlays/toolbar/visible", visible);
-        m_toolbar->setVisible(visible);
+        m_toolbarPanel->setVisible(visible);
+        if (visible) { placeToolbar(); m_toolbarPanel->raise(); }
     });
     for (const char *id : {"edit_undo", "edit_redo", "KritaShape/KisToolBrush", "KritaFill/KisToolFill", "erase_action"}) addNativeAction(id);
     m_toolbar->addSeparator();
@@ -333,7 +351,7 @@ void SkritaWorkspace::initialize()
         button->setMinimumSize(44, 44);
         button->setFocusPolicy(Qt::TabFocus); // Keyboard reachable, mouse keeps canvas focus.
     }
-    m_toolbar->hide();
+    m_toolbarPanel->hide();
     // Opaque empty surface covers the native welcome page without changing
     // its stack indices or native document lifecycle.
     m_emptyShell = new QWidget(overlayParent());
@@ -472,6 +490,15 @@ void SkritaWorkspace::setupWindowMenu(QMenu *windows, SkritaColourPuck *colour)
         if (!windows->actions().contains(action)) windows->addAction(action);
         action->setCheckable(true);
         m_panelActions.insert(panel, action);
+        const bool lagoon = panel->objectName() == QStringLiteral("skrita_overlay_lagoon");
+        if (lagoon || panel->objectName().endsWith(QStringLiteral("_puck"))) {
+            const QString id = panel->objectName().mid(QStringLiteral("skrita_overlay_").size());
+            auto close = Skrita::closeButton(panel, id, i18n("Hide %1", action->text()), lagoon ? 22 : 24);
+            close->move(lagoon ? 50 : 84, 0);
+            close->setStyleSheet(QStringLiteral("QToolButton { background:#eeeeed; border:1px solid #bcbcbc; border-radius:10px; } QToolButton:hover { background:white; }"));
+            connect(close, &QToolButton::clicked, action, &QAction::trigger);
+            close->show();
+        }
         connect(action, &QAction::triggered, this, &SkritaWorkspace::syncOverlayToggles);
         connect(panel, &QObject::destroyed, this, [this, panel] { m_panelActions.remove(panel); });
     };
@@ -830,7 +857,8 @@ void SkritaWorkspace::refreshWorkspace()
     m_window->menuBar()->hide();
     m_window->statusBar()->hide();
     m_menuStrip->show();
-    m_toolbar->setVisible(m_toolbarToggle->isChecked());
+    m_toolbar->show();
+    m_toolbarPanel->setVisible(m_toolbarToggle->isChecked());
     // Resolve native dock removal before component defaults/clamping use the
     // central rectangle, including windows created from another window.
     m_window->layout()->activate();
@@ -844,6 +872,7 @@ void SkritaWorkspace::refreshWorkspace()
 
 void SkritaWorkspace::raiseOverlays()
 {
+    if (m_toolbarPanel && !m_toolbarPanel->isHidden()) m_toolbarPanel->raise();
     // Registration order is stable: palettes behind the pucks and lagoon.
     // QHash iteration order must never decide which overlay gets pointer hits.
     for (const auto &id : m_overlayOrder) {
@@ -945,7 +974,10 @@ void SkritaWorkspace::showOverlays()
             initial.setWidth(width < 1100 ? 240 : 260);
             initial.moveLeft(qMax(0, width - initial.width() - 16));
         }
-        const QRect saved = cfg->value("overlays/" + it.key() + "/geometry", initial).toRect();
+        QRect saved = cfg->value("overlays/" + it.key() + "/geometry", initial).toRect();
+        // Migrate only the former default alignment, leaving custom positions alone.
+        if ((favourites || it.key().endsWith(QStringLiteral("_puck"))) && saved.top() == 64)
+            saved.moveTop(98);
         it->widget->setGeometry(saved.isValid() ? saved : initial);
         const bool visible = (!layers || width >= 1100) && (!favourites || width >= 900);
         it->visible = cfg->value("overlays/" + it.key() + "/visible", visible).toBool();
@@ -960,6 +992,7 @@ void SkritaWorkspace::showOverlays()
 void SkritaWorkspace::clampOverlays()
 {
     if (!overlayParent()) return;
+    placeToolbar();
     const QRect bounds = overlayParent()->rect();
     for (const auto &overlay : m_overlays) {
         if (!overlay.widget) continue;
@@ -1007,9 +1040,28 @@ void SkritaWorkspace::resetLayout()
         if (action && action->isChecked()) action->trigger();
     }
     m_toolbarToggle->setChecked(true);
-    m_toolbar->show();
+    m_toolbarPanel->show();
     showOverlays();
     Q_EMIT layoutReset();
+}
+
+void SkritaWorkspace::placeToolbar()
+{
+    if (!m_toolbarPanel || !overlayParent()) return;
+    const int width = overlayParent()->width();
+    m_toolbarPanel->resize(qMin(1240, qMax(1, width - 16)), 50);
+    int top = 6;
+    if (m_showingDocument) {
+        // The MDI tab row lives inside the central widget, above the canvas.
+        top += 32;
+        for (auto tab : overlayParent()->findChildren<QTabBar *>()) {
+            if (tab->isVisible() && qobject_cast<QMdiArea *>(tab->parentWidget())) {
+                top = tab->mapTo(overlayParent(), tab->rect().bottomLeft()).y() + 7;
+                break;
+            }
+        }
+    }
+    m_toolbarGrip->place(QPoint((width - m_toolbarPanel->width()) / 2, top));
 }
 
 void SkritaWorkspace::fitToolbar()
@@ -1085,7 +1137,7 @@ bool SkritaWorkspace::eventFilter(QObject *watched, QEvent *event)
             ((event->type() == QEvent::Show &&
               (qobject_cast<QDockWidget *>(widget) || qobject_cast<QToolBar *>(widget) ||
                qobject_cast<QMenuBar *>(widget) || qobject_cast<QStatusBar *>(widget))) ||
-             (event->type() == QEvent::ZOrderChange && widget->parentWidget() == overlayParent() &&
+             (event->type() == QEvent::ZOrderChange && widget != m_emptyShell && widget->parentWidget() == overlayParent() &&
               !widget->objectName().startsWith(QStringLiteral("skrita_overlay_"))))) {
             // Hide native chrome in its Show delivery, before it can paint.
             if (event->type() == QEvent::Show && widget != m_toolbar && widget != m_menuStrip) {
