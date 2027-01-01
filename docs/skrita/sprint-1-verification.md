@@ -112,3 +112,48 @@ KRA save. Drawing, undo and redo worked on both sides of the restart.
 With a second document open, the probe switched views, exported the active
 drawing via PyKrita and compared all PNG pixels. The other drawing remained
 unchanged. The separate export case exercised the compact dialog and errors.
+
+## Follow-up on the floating toolbar build
+
+Application revision `1ea13f9ab707680350f6c83d9918579fe6fdc8b1` used the
+app-menu artifacts with SHA-256 prefixes `7b4c77fb7b89` (Skrita),
+`08fd83fd99e7` (transform) and `4ecc67975793` (native UI). The Xvfb cases
+ran individually via the runner's inside mode with disposable copies of a
+warmed resource cache. To repeat with fresh profiles, run
+
+```sh
+python3 devtools/skrita/verify-sprint.py /tmp/skrita-follow-up \
+  --cases formats scale150 scale200 speed
+```
+
+- The shell passed 456 checks at each of 150% and 200%, including actual
+  Qt device pixel ratio, 800×600 logical layout, toolbar movement, close,
+  restore and restart. Each run used one virtual screen.
+- Native batch export and reopen preserved all projected pixels of an opaque
+  two-layer sample in KRA, ORA, PSD, TIFF, PNG, BMP and WebP. JPEG mean
+  absolute byte error was 0.35 on a 0–255 scale. The source stayed modified
+  with its original filename, pixels and layer tree. KRA retained its profile.
+  KRA and ORA retained both layers. PSD retained them and added a white
+  Background for paper. New Drawing still had one transparent paint layer.
+- Copies of grouped and CMYK PSD, JPEG, TIFF and WebP fixtures opened cleanly
+  and stayed byte-identical. Typing green into the foreground field on the
+  Euroscale Coated v2 document produced a green canvas colour without marking
+  the image modified. This does not cover sampler settings or print accuracy.
+- The recovery runner above passed 365 checks in 12 phases. A second run
+  with a fresh output path and `--pid-reuse` passed 58 checks across two
+  containers. Cancellation preserved the recovery bytes and successful save
+  cleared stale recovery data.
+- A separate, temporary headless Weston probe injected Qt pen events. It
+  moved, closed and restored the toolbar, added and removed five layers,
+  then verified pixel changes and undo/redo for each of 14 light dots.
+  This bypasses the tablet hardware and compositor input path.
+- Two six-pair runs on the 4096×2304 drawing gave row-change medians of
+  111 and 109 ms for add, 546 and 757 ms for delete. The slowest delete
+  was 951 ms. Both preserved layer order and pixels. The second run ran
+  alone. The cause of intermittent delays during drawing remains unknown.
+  Teardown still reported retained tiles (558 for formats, 850 for speed)
+  and closing imports logged postponed connection warnings.
+
+ADI-25 still requires real pen, touch, display movement and artist workflow
+acceptance. ADI-46 tracks intermittent loss of input. ADI-48 tracks keyboard
+channel adjustment and screen-reader access to individual lagoon commands.

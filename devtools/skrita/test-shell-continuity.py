@@ -193,6 +193,9 @@ else:
                 w.resize(1440, 900)
                 yield
                 pump()
+                if os.environ.get('QT_SCALE_FACTOR'):
+                    scale = float(os.environ['QT_SCALE_FACTOR'])
+                    check(w.devicePixelRatioF() == scale, f'actual Qt scale {scale}')
                 if os.environ.get('SKRITA_TEST_DOCUMENT_START'):
                     opening = QElapsedTimer()
                     opening.start()

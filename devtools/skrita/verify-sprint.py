@@ -14,7 +14,7 @@ extension = repo / 'plugins/extensions/skrita'
 image = 'localhost/skrita-sprint1-ready'
 lib = '/opt/skrita/lib/x86_64-linux-gnu'
 cases = ['shell', 'corrupt', 'cli', 'canvas', 'brushes', 'properties', 'layers', 'lifecycle',
-         'input', 'document', 'groups', 'extras', 'speed', 'workflow', 'export', 'identity']
+         'input', 'document', 'groups', 'extras', 'speed', 'workflow', 'export', 'identity', 'formats', 'scale150', 'scale200']
 
 
 def digest(path):
@@ -44,7 +44,7 @@ def inside(case):
         return
     if case == 'properties':
         Path('/brush-properties-result').symlink_to(out)
-    shell = case in ('shell', 'corrupt', 'cli')
+    shell = case in ('shell', 'corrupt', 'cli', 'scale150', 'scale200')
     source = tools / ('test-shell-continuity.py' if shell else
                       'test-canvas-tools.py' if case == 'canvas' else 'sprint-probe.py')
     phases = {'workflow': ['write', 'read'], 'identity': ['seed', 'identity']}
@@ -72,6 +72,9 @@ def inside(case):
                    SKRITA_TEST_OUTPUT='/out', SKRITA_CANVAS_TEST_OUTPUT='/out',
                    SKRITA_PHASE=phase, QT_QPA_PLATFORM='xcb', KRITA_QPA_PLATFORM_OVERRIDE='xcb',
                    QT_QUICK_BACKEND='software', SKRITA_WORKSPACE='1')
+        scale = {'scale150': 1.5, 'scale200': 2}.get(case, 1)
+        if case.startswith('scale'):
+            env['QT_SCALE_FACTOR'] = str(scale)
         args = []
         if case == 'cli':
             fixture = Path('/tmp/start.ppm')
@@ -79,7 +82,7 @@ def inside(case):
             env['SKRITA_TEST_DOCUMENT_START'] = str(fixture)
             args.append(str(fixture))
         subprocess.run(['timeout', '-k', '5', '270', 'xvfb-run', '-a', '-s',
-                        '-screen 0 1600x1050x24 -nolisten tcp', tools / 'launch.sh',
+                        f'-screen 0 {int(1600*scale)}x{int(1050*scale)}x24 -nolisten tcp', tools / 'launch.sh',
                         '--nosplash', *args], env=env, check=True)
         if shell or case == 'canvas':
             checks = json.loads((out / 'checks.json').read_text())

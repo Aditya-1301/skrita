@@ -50,6 +50,113 @@ def check_new_drawing(doc):
     print('PASS one transparent paint layer on white canvas paper', flush=True)
 
 
+def check_formats(w):
+    """Round-trip native exports and import independent fixtures from the checkout."""
+    file_command(w, 'file_new')
+    yield 900
+    doc = app.activeDocument()
+    check_new_drawing(doc)
+    width, height = doc.width(), doc.height()
+    base = doc.activeNode()
+    base.setPixelData(bytes([61, 127, 193, 255]) * width * height, 0, 0, width, height)
+    ink = doc.createNode('Ink', 'paintlayer')
+    doc.rootNode().addChildNode(ink, None)
+    ink.setPixelData(bytes([211, 81, 47, 255]) * 128 * 96, 64, 48, 128, 96)
+    doc.refreshProjection()
+    doc.waitForDone()
+    doc.setModified(True)
+    doc.setBatchmode(True)
+    app.setBatchmode(True)
+    before = snapshot(doc)
+    original = bytes(doc.pixelData(0, 0, width, height))
+    assert original[:4] == bytes([61, 127, 193, 255])
+    assert bytes(doc.pixelData(80, 60, 1, 1)) == bytes([211, 81, 47, 255])
+    name = doc.fileName()
+    for ext in ('kra', 'png', 'psd', 'ora', 'tif', 'jpg', 'webp', 'bmp'):
+        path = out / ('layered sample.' + ext)
+        print('Exporting', ext, flush=True)
+        assert doc.exportImage(str(path), InfoObject()), ext
+        doc.waitForDone()
+        assert doc.modified() and doc.fileName() == name and snapshot(doc) == before
+        reopened = app.openDocument(str(path))
+        assert reopened, ext
+        reopened.waitForDone()
+        assert (reopened.width(), reopened.height()) == (width, height)
+        assert not reopened.modified()
+        data = bytes(reopened.pixelData(0, 0, width, height))
+        assert len(data) == len(original)
+        error = sum(abs(a - b) for a, b in zip(original, data)) / len(data)
+        result = snapshot(reopened)
+        print(ext, result['profile'], [n[0] for n in result['layers']], 'mean error', error, flush=True)
+        if ext in ('jpg', 'webp'):
+            assert error < 4 and data[3::4] == original[3::4], ext
+        else:
+            assert original == data, ext
+        if ext in ('kra', 'ora', 'psd'):
+            layers = result['layers']
+            if ext != 'kra' and len(layers) == len(before['layers']) + 1:
+                # Formats without Krita canvas paper may serialize it as a layer.
+                paper = layers[0]
+                print('Serialized paper', paper, flush=True)
+                assert paper[1:] == ['paintlayer', True, 255, hashlib.sha256(
+                    bytes([255]) * width * height * 4).hexdigest(), []], ext
+                layers = layers[1:]
+            assert layers == before['layers'], (ext, layers, before['layers'])
+        if ext == 'kra':
+            assert result['profile'] == before['profile']
+        reopened.close()
+        yield 150
+    for source, size in [
+        ('psd/tests/data/group_layers.psd', (100, 100)),
+        ('psd/tests/data/sources/100x100cmyk8.psd', (100, 104)),
+        ('jpeg/tests/data/sources/transform_rotate_test_1.jpg', (20, 20)),
+        ('tiff/tests/data/sources/flower-rgb-contig-08.tif', (73, 43)),
+        ('webp/tests/data/sources/red.webp', (256, 256)),
+    ]:
+        fixture = Path('/src/plugins/impex') / source
+        path = out / fixture.name
+        path.write_bytes(fixture.read_bytes())
+        imported = app.openDocument(str(path))
+        assert imported, source
+        imported.waitForDone()
+        assert (imported.width(), imported.height()) == size, source
+        assert not imported.modified(), source
+        assert imported.rootNode().childNodes()
+        if 'cmyk' in source:
+            assert imported.colorModel() == 'CMYKA'
+            window = app.activeWindow()
+            window.addView(imported)
+            yield 600
+            view = window.activeView()
+            assert view.document() == imported
+            palette = w.findChild(QAction, 'skrita_show_colour_editor')
+            if not palette.isChecked():
+                palette.trigger()
+            yield 300
+            entry = w.findChild(QWidget, 'skrita_colour_selector').findChild(QLineEdit)
+            assert entry.isVisible()
+            entry.setFocus()
+            entry.selectAll()
+            QTest.keyClicks(entry, '#00ff00')
+            QTest.keyClick(entry, Qt.Key_Return)
+            yield 200
+            foreground = view.foregroundColor() if hasattr(view, 'foregroundColor') else view.foreGroundColor()
+            colour = foreground.colorForCanvas(view.canvas())
+            assert colour.green() > max(colour.red(), colour.blue()), colour.name()
+            assert not imported.modified()
+            print('PASS keyboard foreground on CMYK canvas', colour.name(), flush=True)
+        if 'group_layers' in source:
+            assert any(n.type() == 'grouplayer' for n in imported.rootNode().childNodes())
+        print('PASS import', source, imported.colorModel(), imported.colorProfile(), flush=True)
+        imported.close()
+        yield 150
+        assert path.read_bytes() == fixture.read_bytes()
+    assert snapshot(doc) == before and doc.modified()
+    doc.setModified(False)
+    doc.close()
+    yield 500
+
+
 def check_pressure(w, restored):
     from PyQt5.QtGui import QTabletEvent
     from PyQt5.QtWidgets import QComboBox, QProgressBar
@@ -176,6 +283,10 @@ class Probe(Extension):
         yield 300
         if phase != 'speed':
             assert 'Skrita' in w.windowTitle() and not w.windowIcon().pixmap(48).isNull()
+        if phase == 'formats':
+            yield from check_formats(w)
+            self.finish(True)
+            return
         if phase == 'seed':
             seed_duplicates()
             self.finish(True)
