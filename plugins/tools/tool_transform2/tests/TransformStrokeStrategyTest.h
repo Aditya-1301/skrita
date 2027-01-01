@@ -13,6 +13,7 @@ class TransformStrokeStrategyTest : public QObject
     Q_OBJECT
 private Q_SLOTS:
     void initTestCase();
+    void testDetachedLayer();
     void testLod2();
     void testLod2Cancelled();
     void testLod2ContinueAndCancel();

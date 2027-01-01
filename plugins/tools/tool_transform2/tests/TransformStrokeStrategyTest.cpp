@@ -6,6 +6,9 @@
 #include "TransformStrokeStrategyTest.h"
 
 #include <stroke_testing_utils.h>
+#include <strokes/transform_stroke_strategy.h>
+#include <kis_paint_layer.h>
+#include <KoColorSpaceRegistry.h>
 #include <strokes/inplace_transform_stroke_strategy.h>
 
 #include "kis_selection.h"
@@ -36,6 +39,36 @@ void TransformStrokeStrategyTest::initTestCase()
     KisTransformMaskParamsFactoryRegistry::instance()->addFactory("tooltransformparams", &KisTransformMaskAdapter::fromXML);
     qRegisterMetaType<TransformTransactionProperties>("TransformTransactionProperties");
     qRegisterMetaType<ToolTransformArgs>("ToolTransformArgs");
+}
+
+void TransformStrokeStrategyTest::testDetachedLayer()
+{
+    KisImageSP image = new KisImage(nullptr, 64, 64, KoColorSpaceRegistry::instance()->rgb8(), "test");
+    KisNodeSP layer = new KisPaintLayer(image, "temporary", OPACITY_OPAQUE_U8);
+    image->addNode(layer);
+    image->removeNode(layer);
+    image->waitForDone();
+    QVERIFY(!layer->graphListener());
+
+    auto check = [](auto &strategy) {
+        int transactions = 0;
+        QObject::connect(&strategy, &std::decay_t<decltype(strategy)>::sigTransactionGenerated,
+                         [&](TransformTransactionProperties transaction, ToolTransformArgs, void *) {
+            ++transactions;
+            QVERIFY(transaction.transformedNodes().isEmpty());
+            QVERIFY(transaction.originalRect().isEmpty());
+        });
+        strategy.initStrokeCallback();
+        QCOMPARE(transactions, 1);
+    };
+
+    InplaceTransformStrokeStrategy inplace(ToolTransformArgs::FREE_TRANSFORM, "Bilinear",
+                                           false, {layer}, nullptr, nullptr, image.data(),
+                                           image.data(), image->root(), false);
+    check(inplace);
+    TransformStrokeStrategy overlay(ToolTransformArgs::FREE_TRANSFORM, "Bilinear",
+                                    false, {layer}, nullptr, image.data(), image.data());
+    check(overlay);
 }
 
 struct TestPlan {

@@ -517,8 +517,18 @@ void TransformStrokeStrategy::initStrokeCallback()
     }
 
     Q_FOREACH(KisNodeSP node, m_rootNodes) {
+        // A queued transform may start after a layer has been removed.
+        // Cancel the whole transaction instead of transforming a partial selection.
+        auto *listener = node ? node->graphListener() : nullptr;
+        if (!listener) {
+            m_processedNodes.clear();
+            TransformTransactionProperties transaction(QRect(), &m_initialTransformArgs, m_rootNodes, m_processedNodes);
+            Q_EMIT sigTransactionGenerated(transaction, m_initialTransformArgs, this);
+            return;
+        }
+
         KisSelectionMaskSP overlaySelectionMask =
-                dynamic_cast<KisSelectionMask*>(node->graphListener()->graphOverlayNode());
+                dynamic_cast<KisSelectionMask*>(listener->graphOverlayNode());
         if (overlaySelectionMask) {
             overlaySelectionMask->setDecorationsVisible(false);
             m_deactivatedOverlaySelectionMasks.append(overlaySelectionMask);
