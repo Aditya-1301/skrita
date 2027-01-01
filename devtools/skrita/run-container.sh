@@ -46,11 +46,9 @@ cmd+=(--volume "$plugin:$plugin_target:ro")
 [[ $transform_plugin = /* && $transform_plugin != *:* && $transform_plugin != *$'\n'* && -f $transform_plugin && -r $transform_plugin ]] ||
     fail 'Rebuild the Skrita plugins together or set SKRITA_TRANSFORM_PLUGIN to the matching transform module'
 cmd+=(--volume "$transform_plugin:${plugin_target%/*}/kritatooltransform.so:ro")
-if [[ -n ${SKRITA_UI_LIBRARY:-} || -e $ui_library ]]; then
-    [[ $ui_library = /* && $ui_library != *:* && $ui_library != *$'\n'* && -f $ui_library && -r $ui_library ]] ||
-        fail 'SKRITA_UI_LIBRARY must point to a readable, matching native library'
-    cmd+=(--volume "$ui_library:/opt/skrita/lib/x86_64-linux-gnu/libkritaui.so.20.0.0:ro")
-fi
+[[ $ui_library = /* && $ui_library != *:* && $ui_library != *$'\n'* && -f $ui_library && -r $ui_library ]] ||
+    fail 'SKRITA_UI_LIBRARY must point to a readable, matching native library'
+cmd+=(--volume "$ui_library:/opt/skrita/lib/x86_64-linux-gnu/libkritaui.so.20.0.0:ro")
 for device in /dev/dri/renderD*; do
     [[ ! -e $device ]] || cmd+=(--device "$device")
 done

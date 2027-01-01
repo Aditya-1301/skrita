@@ -14,7 +14,7 @@ def check(name, condition, **details):
     if not condition:raise AssertionError(name)
 def settings(view):
     return {p.attrib['name']:p.text for p in ET.fromstring(Preset(view.currentBrushPreset()).toXML()).findall('.//param')}
-def run():
+def run(production=False):
     app=Krita.instance()
     docs=[]
     try:
@@ -84,20 +84,23 @@ def run():
         new=settings(view).get('PressureSize')
         check('Advanced dynamics changes active preset',new!=old,before=old,after=new)
         panel.grab().save(str(OUT/'advanced-pixel.png'))
-        lock=app.action('skrita_test_lock_size');query=app.action('skrita_test_query_lock')
-        check('native lock test hook registered',lock is not None and query is not None)
-        lock.trigger();QTest.qWait(150)
-        check('existing global lock found by new engine widget',model.data(idx,Qt.UserRole+4) is True)
-        options.scrollTo(idx);QTest.mouseClick(options.viewport(),Qt.LeftButton,Qt.NoModifier,options.visualRect(idx).center());QTest.qWait(100)
-        stack=engine.findChild(QStackedWidget)
-        check('only locked option page is read-only',not stack.currentWidget().isEnabled() and model.data(idx,Qt.CheckStateRole) is None)
-        flowidx=next(model.index(i,0) for i in range(model.rowCount()) if str(model.data(model.index(i,0)))=='Ratio')
-        flowstate=model.data(flowidx,Qt.CheckStateRole)
-        model.setData(flowidx,Qt.Unchecked if int(flowstate)==int(Qt.Checked) else Qt.Checked,Qt.CheckStateRole);QTest.qWait(150)
-        query.trigger()
-        check('unaffected native option usable and global lock preserved',query.isChecked() and settings(view).get('PressureSize')=='true')
-        lock.trigger();QTest.qWait(150)
-        check('removed external lock restores local option editing',model.data(idx,Qt.CheckStateRole) is not None)
+        if production:
+            report['excluded'] = ['Global lock injection requires the instrumented test plugin']
+        else:
+            lock=app.action('skrita_test_lock_size');query=app.action('skrita_test_query_lock')
+            check('native lock test hook registered',lock is not None and query is not None)
+            lock.trigger();QTest.qWait(150)
+            check('existing global lock found by new engine widget',model.data(idx,Qt.UserRole+4) is True)
+            options.scrollTo(idx);QTest.mouseClick(options.viewport(),Qt.LeftButton,Qt.NoModifier,options.visualRect(idx).center());QTest.qWait(100)
+            stack=engine.findChild(QStackedWidget)
+            check('only locked option page is read-only',not stack.currentWidget().isEnabled() and model.data(idx,Qt.CheckStateRole) is None)
+            flowidx=next(model.index(i,0) for i in range(model.rowCount()) if str(model.data(model.index(i,0)))=='Ratio')
+            flowstate=model.data(flowidx,Qt.CheckStateRole)
+            model.setData(flowidx,Qt.Unchecked if int(flowstate)==int(Qt.Checked) else Qt.Checked,Qt.CheckStateRole);QTest.qWait(150)
+            query.trigger()
+            check('unaffected native option usable and global lock preserved',query.isChecked() and settings(view).get('PressureSize')=='true')
+            lock.trigger();QTest.qWait(150)
+            check('removed external lock restores local option editing',model.data(idx,Qt.CheckStateRole) is not None)
 
         # Closing preserves live edits; uncommitted numeric text is discarded on Escape.
         tabs.setCurrentIndex(0);QTest.qWait(100)

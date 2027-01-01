@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Pointer/keyboard tests run inside the real Qt5 Krita process under Xvfb."""
-import ctypes, json, traceback
+import ctypes, json, os, traceback
 from pathlib import Path
 from krita import Krita
 from PyQt5 import sip
@@ -29,9 +29,15 @@ def run(args=None):
         if not palette.isVisible():main.findChild(QAction,'skrita_toggle_layers').trigger()
         palette.raise_();wait()
         lib=ctypes.CDLL('/opt/skrita/lib/x86_64-linux-gnu/kritaplugins/kritaskrita.so')
-        lib.skritaLayersTestActive.argtypes=[ctypes.c_void_p];lib.skritaLayersTestActive.restype=ctypes.c_bool
+        instrumented = os.environ.get('SKRITA_PRODUCTION_PROBE') != '1'
+        if instrumented:
+            lib.skritaLayersTestActive.argtypes=[ctypes.c_void_p];lib.skritaLayersTestActive.restype=ctypes.c_bool
         def simplified(label):
-            check(lib.skritaLayersTestActive(sip.unwrapinstance(main)),label+' m_active true')
+            if instrumented:
+                check(lib.skritaLayersTestActive(sip.unwrapinstance(main)),label+' m_active true')
+            else:
+                check(main.property('skrita_document_presentation') and palette.isVisible(),
+                      label+' production Skrita presentation and palette active')
             check(not any(d.isVisible() for d in main.findChildren(QDockWidget)),label+' no native dock panels')
             check(not main.menuBar().isVisible(),label+' native menubar hidden')
             check([t.objectName() for t in main.findChildren(QToolBar) if t.isVisible()]==['skrita_compact_toolbar'],label+' only compact toolbar')

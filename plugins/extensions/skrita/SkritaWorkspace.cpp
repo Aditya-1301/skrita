@@ -205,6 +205,9 @@ void SkritaWorkspace::initialize()
 {
     if (m_initialized || !m_window || !m_window->centralWidget()) return;
     m_initialized = true;
+    QGuiApplication::setDesktopFileName(QStringLiteral("skrita"));
+    QGuiApplication::setApplicationDisplayName(QStringLiteral("Skrita"));
+    m_window->setWindowIcon(QIcon(QStringLiteral(":/skrita/skrita.svg")));
     m_window->setProperty("skrita_document_presentation", true);
     const auto presentView = [this](KisView *view) {
         if (view && view->mainWindow() == m_window) SkritaDocumentTools::installViewPresentation(view);

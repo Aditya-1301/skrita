@@ -95,7 +95,9 @@ elif os.environ.get('SKRITA_CANVAS_TEST_OUTPUT'):
 
         def finish(self, code):
             (output / 'checks.json').write_text(json.dumps(checks, indent=2))
-            os._exit(code)  # Only the disposable probe process, even on failure with an open document.
+            if code:
+                os._exit(code)  # Only the disposable probe, possibly with an open document.
+            QTimer.singleShot(500, lambda: Krita.instance().action('file_quit').trigger())
 
         def run(self, app, window, group):
             try:

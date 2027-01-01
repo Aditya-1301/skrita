@@ -1,1 +1,2 @@
-<RCC><qresource prefix="/skrita/brushes"><file alias="presets.json">@_skrita_brush_dir@/../../../../devtools/skrita-brushes/presets.json</file></qresource></RCC>
+<RCC><qresource prefix="/skrita/brushes"><file alias="presets.json">@_skrita_brush_dir@/../../../../devtools/skrita-brushes/presets.json</file></qresource>
+<qresource prefix="/skrita"><file alias="skrita.svg">@_skrita_brush_dir@/../skrita.svg</file></qresource></RCC>

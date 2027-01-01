@@ -59,7 +59,6 @@ def host(args):
                     sorted((repo / 'plugins/extensions/skrita').rglob('*')) if p.is_file()
                     and '__pycache__' not in p.parts},
                 'harness_manifest': {p.name: sha(p) for p in Path(__file__).parent.glob('*.py')}}
-    write(out / 'build.json', metadata)
     name = 'skrita-adi30-' + out.name.replace('.', '-')
     cmd = ['podman', 'run', '--rm', '--name', name, '--network', 'none',
            '--read-only', '--cap-drop=all', '--security-opt', 'label=disable',
@@ -71,9 +70,15 @@ def host(args):
            '-v', str(action) + ':/opt/skrita/share/krita/actions/skrita.action:ro',
            '--workdir', '/out', '--entrypoint', '/usr/bin/python3', image,
            '/src/devtools/skrita-tests/recovery/run.py', '--inside']
+    transform = plugin.with_name('kritatooltransform.so')
+    if transform.exists():
+        metadata['transform_sha256'] = sha(transform)
+        cmd[cmd.index('--workdir'):cmd.index('--workdir')] = [
+            '-v', str(transform) + ':/opt/skrita/lib/x86_64-linux-gnu/kritaplugins/kritatooltransform.so:ro']
     if native:
         cmd[cmd.index('--workdir'):cmd.index('--workdir')] = [
             '-v', str(native) + ':/opt/skrita/lib/x86_64-linux-gnu/libkritaui.so.20.0.0:ro']
+    write(out / 'build.json', metadata)
     commands = [cmd]
     if args.pid_reuse:
         commands = [cmd + ['--collision-mode', mode] for mode in ('seed', 'recover')]
@@ -92,6 +97,8 @@ def host(args):
         # Container identity is unique to this run; never inspect/kill host Krita.
         subprocess.run(['podman', 'stop', '--time', '2', name], check=False)
         code = 1
+    metadata['transform_unchanged_during_run'] = (
+        'transform_sha256' not in metadata or sha(transform) == metadata['transform_sha256'])
     metadata['module_unchanged_during_run'] = sha(plugin) == metadata['module_sha256']
     metadata['action_unchanged_during_run'] = sha(action) == metadata['action_sha256']
     metadata['native_library_unchanged_during_run'] = not native or sha(native) == metadata['native_library_sha256']
@@ -100,7 +107,8 @@ def host(args):
         report = json.loads((out / 'result.json').read_text())
     except (OSError, ValueError):
         report = {'status': 'failed', 'error': 'Container did not produce result.json'}
-    if not all(metadata[k] for k in ('module_unchanged_during_run', 'action_unchanged_during_run', 'native_library_unchanged_during_run')):
+    if not all(metadata[k] for k in ('module_unchanged_during_run', 'action_unchanged_during_run',
+                                     'transform_unchanged_during_run', 'native_library_unchanged_during_run')):
         report.update(status='failed', error='Build inputs changed during execution; rerun with stable build')
     if args.pid_reuse and (out / 'collision-seed-result.json').exists():
         seed_report = json.loads((out / 'collision-seed-result.json').read_text())
@@ -140,6 +148,8 @@ def inside(collision_mode=None):
     build = json.loads((out / 'build.json').read_text())
     assert sha('/opt/skrita/lib/x86_64-linux-gnu/kritaplugins/kritaskrita.so') == build['module_sha256']
     assert sha('/opt/skrita/share/krita/actions/skrita.action') == build['action_sha256']
+    if build.get('transform_sha256'):
+        assert sha('/opt/skrita/lib/x86_64-linux-gnu/kritaplugins/kritatooltransform.so') == build['transform_sha256']
     if build.get('native_library_sha256'):
         assert sha('/opt/skrita/lib/x86_64-linux-gnu/libkritaui.so.20.0.0') == build['native_library_sha256']
     assert os.getuid() != 0, 'Save-failure permission test requires unprivileged keep-id user'

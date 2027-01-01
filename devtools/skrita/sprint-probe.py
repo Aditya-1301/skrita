@@ -1,0 +1,450 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""Disposable PyKrita checks loaded only by verify-sprint.py."""
+import hashlib
+import json
+import math
+import os
+from pathlib import Path
+import statistics
+import struct
+import zlib
+import sys
+import time
+import traceback
+import xml.etree.ElementTree as ET
+import zipfile
+
+from krita import Extension, InfoObject, Krita
+from PyQt5.QtCore import QByteArray, QObject, QSettings, QEvent, QPoint, QPointF, Qt, QTimer
+from PyQt5.QtGui import QImage, QMouseEvent
+from PyQt5.QtTest import QTest
+from PyQt5.QtWidgets import (QAction, QApplication, QDialogButtonBox, QFileDialog,
+                             QLineEdit, QMessageBox, QSpinBox, QToolButton, QTreeView, QWidget)
+
+out = Path('/out')
+phase = os.environ['SKRITA_PHASE']
+app = Krita.instance()
+sys.path.insert(0, '/src/plugins/extensions/skrita/layers/tests')
+
+
+def snapshot(doc):
+    def pixels(node):
+        return hashlib.sha256(bytes(node.pixelData(0, 0, doc.width(), doc.height()))).hexdigest()
+    def describe(node):
+        return [node.name(), node.type(), node.visible(), node.opacity(), pixels(node),
+                [describe(child) for child in node.childNodes()]]
+    return dict(profile=doc.colorProfile(), pixels=pixels(doc),
+                layers=[describe(n) for n in doc.rootNode().childNodes()])
+
+
+def file_command(w, name, path=None):
+    menu = next(b.menu() for b in w.findChildren(QToolButton)
+                if b.accessibleName() == 'File and workspace')
+    action = next(a for a in menu.actions() if a.objectName() == name)
+    assert action.isEnabled(), name
+
+    def choose():
+        dialog = QApplication.activeModalWidget()
+        if name == 'file_new':
+            dialog.findChild(QSpinBox, 'skrita_new_width').setValue(512)
+            dialog.findChild(QSpinBox, 'skrita_new_height').setValue(384)
+            dialog.findChild(QDialogButtonBox).button(QDialogButtonBox.Ok).click()
+        else:
+            dialog.setDirectory(str(Path(path).parent))
+            edit = dialog.findChild(QLineEdit, 'fileNameEdit')
+            edit.setFocus()
+            edit.selectAll()
+            QTest.keyClicks(edit, Path(path).name)
+            QTest.keyClick(edit, Qt.Key_Return)
+
+    print('Invoking', name, path, flush=True)
+    if name != 'file_save':
+        QTimer.singleShot(350, choose)
+    action.trigger()
+
+
+def symmetry(path):
+    with zipfile.ZipFile(path) as archive:
+        axis = ET.fromstring(archive.read('maindoc.xml')).find('.//{*}MirrorAxis')
+        assert axis is not None and axis.find('{*}axisPosition') is not None
+        return {child.tag: child.attrib for child in axis}
+
+
+def seed_duplicates():
+    # Two paintbrush presets with different settings and the same display name.
+    inventory = json.loads(Path('/src/devtools/skrita-brushes/presets.json').read_text())
+    folder = Path(os.environ['SKRITA_PROFILE']) / 'resources/paintoppresets'
+    folder.mkdir(exist_ok=True)
+    name = 'Skrita ambiguous fixture'
+    with zipfile.ZipFile(Path('/src') / inventory['bundle']['path']) as bundle:
+        for i, item in enumerate(inventory['presets'][1:3]):
+            data = bundle.read(item['bundle_member'])
+            start = data.index(b'zTXtpreset') - 4
+            end = start + 12 + struct.unpack_from('>I', data, start)[0]
+            xml = zlib.decompress(data[start+16:end-4])
+            xml = xml.replace(item['resource_name'].encode(), name.encode())
+            assert ET.fromstring(xml).get('name') == name
+            block = b'zTXtpreset\0\0' + zlib.compress(xml)
+            chunk = struct.pack('>I', len(block)-4) + block + struct.pack('>I', zlib.crc32(block))
+            (folder / f'fixture-{i}.kpp').write_bytes(data[:start] + chunk + data[end:])
+    identity = dict(paintop_id='paintbrush', resource_name=name, replacement=True)
+    favourites = [dict(identity, filename=f'fixture-{i}.kpp') for i in range(2)]
+    favourites.extend([identity, dict(identity, resource_name='Skrita absent fixture')])
+    settings = QSettings()
+    settings.setValue('skrita/brushes/favouritesV1', QByteArray(json.dumps(favourites).encode()))
+    settings.sync()
+
+
+class Probe(Extension):
+    def setup(self):
+        self.started = False
+
+    def createActions(self, window):
+        if self.started:
+            return
+        self.started = True
+        self.steps = self.run()
+        QTimer.singleShot(1500, self.advance)
+
+    def advance(self):
+        try:
+            delay = next(self.steps)
+        except StopIteration:
+            return
+        except Exception:
+            traceback.print_exc()
+            os._exit(1)
+        QTimer.singleShot(delay, self.advance)
+
+    def finish(self, success):
+        if not success:
+            os._exit(1)
+        (out / (phase + '.ok')).touch()
+        QTimer.singleShot(300, self.window.close)
+
+    def run(self):
+        win = app.activeWindow()
+        self.window = w = win.qwindow()
+        w.resize(1440, 900)
+        yield 300
+        if phase != 'speed':
+            assert 'Skrita' in w.windowTitle() and not w.windowIcon().pixmap(48).isNull()
+        if phase == 'seed':
+            seed_duplicates()
+            self.finish(True)
+            return
+        if phase == 'identity':
+            doc = app.createDocument(64, 64, 'Identity', 'RGBA', 'U8', 'sRGB-elle-V2-srgbtrc.icc', 72)
+            view = win.addView(doc)
+            yield 900
+            strip = w.findChild(QWidget, 'skrita_overlay_favourites')
+            tiles = [b for b in strip.findChildren(QToolButton, 'skrita_brush_tile')
+                     if b.property('brushFavourite')]
+            print([(b.text(), b.accessibleName()) for b in tiles], flush=True)
+            assert [b.text() for b in tiles] == ['', '', '?', '?']
+            for i, tile in enumerate(tiles[:2]):
+                assert tile.isEnabled()
+                tile.click()
+                yield 400
+                preset = view.currentBrushPreset()
+                assert preset.name() == 'Skrita ambiguous fixture'
+                assert preset.filename() == f'fixture-{i}.kpp', preset.filename()
+            assert not doc.modified()
+            doc.close()
+            yield 500
+            self.finish(True)
+            return
+        if phase == 'export':
+            doc = app.createDocument(512, 384, 'Export', 'RGBA', 'U8', 'sRGB-elle-V2-srgbtrc.icc', 72)
+            win.addView(doc)
+            yield 700
+            yield from export_checks(w, doc)
+            doc.setModified(False)
+            doc.close()
+            yield 700
+            self.finish(True)
+            return
+        if phase == 'properties':
+            sys.path.insert(0, '/src/plugins/extensions/skrita/brushproperties/tests')
+            import native_probe
+            native_probe.run(production=True)
+            return
+        if phase == 'groups':
+            import groups
+            groups.run(out, lambda result: self.finish(result['status'] == 'passed'))
+            return
+        if phase == 'extras':
+            import extras
+            result = extras.run(out)
+            yield 1500
+            assert not app.documents()
+            self.finish(result['passed'])
+            return
+        if phase == 'speed':
+            for size, count in [(1920, 8), (4096, 32)]:
+                doc = app.createDocument(size, size*9//16, 'Speed', 'RGBA', 'U8',
+                                         'sRGB-elle-V2-srgbtrc.icc', 72)
+                for n in range(count-1):
+                    layer = doc.createNode(str(n), 'paintlayer')
+                    doc.rootNode().addChildNode(layer, None)
+                    layer.setPixelData(bytes([10, 30, 90, 255])*256**2, n*32, n*16, 256, 256)
+                win.addView(doc)
+                yield 900
+                app.action('skrita_reset_layout').trigger()
+                yield 500
+                panel = w.findChild(QWidget, 'skrita_overlay_layers')
+                tree = panel.findChild(QTreeView)
+                assert tree.model().rowCount() == count
+                def projection():
+                    return hashlib.sha256(bytes(doc.pixelData(0, 0, doc.width(), doc.height()))).digest()
+                doc.refreshProjection()
+                doc.waitForDone()
+                original_layers = [n.uniqueId() for n in doc.rootNode().childNodes()]
+                before = projection()
+                times = {'Add layer': [], 'Delete layer': []}
+                completion = {key: [] for key in times}
+                print('Load averages', os.getloadavg(), flush=True)
+                for cycle in range(6):
+                    for label, delta in [('Add layer', 1), ('Delete layer', 0)]:
+                        button = next(b for b in panel.findChildren(QToolButton)
+                                      if b.accessibleName() == label)
+                        assert button.isEnabled()
+                        start = time.monotonic()
+                        button.click()
+                        yield 0
+                        while tree.model().rowCount() != count + delta:
+                            assert time.monotonic()-start < 10, label
+                            yield 2
+                        times[label].append(round((time.monotonic()-start)*1000, 2))
+                        # Observe completion only after the UI measurement has ended.
+                        doc.waitForDone()
+                        completion[label].append(round((time.monotonic()-start)*1000, 2))
+                        yield 250
+                doc.refreshProjection()
+                doc.waitForDone()
+                assert original_layers == [n.uniqueId() for n in doc.rootNode().childNodes()]
+                assert before == projection()
+                for label, values in times.items():
+                    print(size, count, label, statistics.median(values),
+                          sorted(values)[math.ceil(.95*len(values))-1], flush=True)
+                (out / f'{size}.json').write_text(json.dumps(times))
+                (out / f'{size}-done.json').write_text(json.dumps(completion))
+                doc.setModified(False)
+                doc.close()
+                yield 500
+        else:
+            path = str(out / 'drawing.kra')
+            if phase == 'write':
+                file_command(w, 'file_new')
+            else:
+                file_command(w, 'file_open', path)
+            for _ in range(100):
+                yield 200
+                doc = app.activeDocument()
+                if doc and (phase == 'write' or doc.fileName() == path):
+                    break
+            assert doc and (doc.width(), doc.height()) == (512, 384)
+            drawing_view = win.activeView()
+            if phase == 'write':
+                group = doc.createNode('Guides', 'grouplayer')
+                doc.rootNode().addChildNode(group, None)
+                guide = doc.createNode('Hidden guide', 'paintlayer')
+                group.addChildNode(guide, None)
+                guide.setPixelData(bytes([30, 80, 10, 255])*256, 0, 0, 16, 16)
+                group.setVisible(False)
+                layer = doc.createNode('Ink', 'paintlayer')
+                doc.rootNode().addChildNode(layer, None)
+                doc.setActiveNode(layer)
+            yield 900
+            state = out / 'expected.json'
+            if phase == 'read':
+                assert snapshot(doc) == json.loads(state.read_text())
+                assert not doc.modified()
+                assert all(app.action(name).isChecked() for name in
+                           ('hmirror_action', 'vmirror_action', 'mirrorX-lock'))
+                doc.setBatchmode(True)
+                copy = str(out / 'roundtrip.kra')
+                assert doc.saveAs(copy)
+                doc.waitForDone()
+                assert symmetry(path) == symmetry(copy)
+                path = copy
+                for name in ('hmirror_action', 'vmirror_action'):
+                    app.action(name).trigger()
+                yield 300
+            surface = next(v for v in w.findChildren(QWidget) if v.isVisible() and
+                           v.metaObject().className() in ('KisQPainterCanvas','KisOpenGLCanvas2','KisOpenGLCanvas'))
+            start = surface.rect().center() + QPoint(0, 30 if phase == 'read' else 0)
+            surface.setFocus()
+            original = snapshot(doc)['pixels']
+            QTest.mouseMove(surface, start)
+            yield 150
+            QTest.mousePress(surface, Qt.LeftButton, Qt.NoModifier, start)
+            for i in range(1, 16):
+                pt = start + QPoint(i*3, i)
+                QApplication.sendEvent(surface, QMouseEvent(QEvent.MouseMove, QPointF(pt),
+                    QPointF(surface.mapToGlobal(pt)), Qt.NoButton, Qt.LeftButton, Qt.NoModifier))
+                yield 25
+            QTest.mouseRelease(surface, Qt.LeftButton, Qt.NoModifier, pt)
+            yield 500
+            doc.waitForDone()
+            painted = snapshot(doc)['pixels']
+            assert painted != original and doc.modified()
+            for name, expected in [('edit_undo', original), ('edit_redo', painted)]:
+                app.action(name).trigger()
+                yield 500
+                doc.waitForDone()
+                assert snapshot(doc)['pixels'] == expected
+            if phase == 'write':
+                doc.activeNode().setOpacity(192)
+                doc.refreshProjection()
+                doc.waitForDone()
+                for name in ('hmirror_action', 'vmirror_action', 'mirrorX-lock'):
+                    action = app.action(name)
+                    if not action.isChecked():
+                        action.trigger()
+                    assert action.isChecked()
+                yield 250
+                file_command(w, 'file_save_as', path)
+                yield 800
+                doc.waitForDone()
+                assert doc.fileName() == path and not doc.modified()
+                assert doc.activeNode().name() == 'Ink'
+                doc.activeNode().setOpacity(176)
+                doc.refreshProjection()
+                doc.waitForDone()
+                doc.setModified(True)
+                yield 500
+                file_command(w, 'file_save')
+                yield 800
+                doc.waitForDone()
+                assert not doc.modified() and doc.activeNode().opacity() == 176
+                state.write_text(json.dumps(snapshot(doc)))
+            else:
+                other = app.createDocument(64, 64, 'Other', 'RGBA', 'U8',
+                                           'sRGB-elle-V2-srgbtrc.icc', 72)
+                win.addView(other)
+                yield 500
+                untouched = snapshot(other), other.modified()
+                win.showView(drawing_view)
+                yield 500
+                assert app.activeDocument().fileName() == path
+                png = str(out / 'drawing.png')
+                assert app.activeDocument().exportImage(png, InfoObject())
+                image = QImage(png).convertToFormat(QImage.Format_ARGB32)
+                assert (image.width(), image.height()) == (512, 384)
+                assert image.constBits().asstring(image.byteCount()) == bytes(doc.pixelData(0,0,512,384))
+                assert doc.modified() and doc.fileName() == path
+                assert (snapshot(other), other.modified()) == untouched
+                other.close()
+                yield 500
+            doc.setModified(False)
+            doc.close()
+            yield 500
+        self.finish(True)
+
+
+def export_checks(w, doc):
+    file_button = next(b for b in w.findChildren(QToolButton) if b.accessibleName() == 'File and workspace')
+    menu = file_button.menu()
+    export = next(a for a in menu.actions() if a.objectName() == 'file_export_file')
+    recovery = menu.findChild(QAction, 'skrita_recovery_autosave')
+
+    def interval():
+        dlg = QApplication.activeModalWidget()
+        dlg.findChild(QSpinBox).setValue(5)
+        dlg.findChild(QDialogButtonBox).button(QDialogButtonBox.Save).click()
+
+    QTimer.singleShot(250, interval)
+    recovery.trigger()
+    yield 300
+    saved = out / 'manual.kra'
+    assert doc.saveAs(str(saved))
+    doc.waitForDone()
+    original = saved.read_bytes()
+    yield 1200  # Let manual Save feedback finish before observing timed recovery.
+
+    class Watch(QObject):
+        def eventFilter(self, obj, event):
+            if event.type() == QEvent.Show and 'Floating' in obj.metaObject().className():
+                notifications.append(obj.metaObject().className())
+            return False
+
+    notifications = []
+    watch = Watch()
+    QApplication.instance().installEventFilter(watch)
+    doc.activeNode().setPixelData(bytes([0, 0, 255, 255])*16**2, 0, 0, 16, 16)
+    doc.setModified(True)
+    doc.refreshProjection()
+    doc.waitForDone()
+    for _ in range(160):
+        if any('recovery copy completed' in v.toolTip() for v in w.findChildren(QWidget)):
+            break
+        yield 250
+    else:
+        raise AssertionError('No recovery completion tooltip')
+    QApplication.instance().removeEventFilter(watch)
+    print("Recovery feedback", notifications, w.windowTitle(), flush=True)
+    assert not notifications and 'Modified' in w.windowTitle()
+    assert saved.read_bytes() == original and doc.modified()
+    print('PASS quiet recovery', flush=True)
+    before = snapshot(doc)
+    for mode in ('cancel', 'success', 'failure'):
+        target = Path('/sys/skrita-unwritable.png') if mode == 'failure' else out / (mode + '.png')
+        seen = []
+        timer = QTimer()
+        timer.setInterval(300)
+
+        def handle():
+            modal = QApplication.activeModalWidget()
+            if modal is None or modal in seen:
+                return
+            seen.append(modal)
+            print(mode, modal.metaObject().className(), modal.windowTitle(), flush=True)
+            if isinstance(modal, QFileDialog):
+                if mode == 'cancel':
+                    modal.reject()
+                else:
+                    modal.setDirectory(str(target.parent))
+                    edit = modal.findChild(QLineEdit, 'fileNameEdit')
+                    edit.setFocus()
+                    edit.selectAll()
+                    QTest.keyClicks(edit, target.name)
+                    print('Selected', modal.selectedFiles(), flush=True)
+                    QTimer.singleShot(100, lambda: QTest.keyClick(edit, Qt.Key_Return))
+            elif isinstance(modal, QMessageBox):
+                print(modal.text(), flush=True)
+                modal.reject()
+            elif 'PNG' in modal.windowTitle():
+                QTimer.singleShot(100, modal.accept)
+            else:
+                buttons = modal.findChild(QDialogButtonBox)
+                if buttons and buttons.button(QDialogButtonBox.Ok):
+                    QTimer.singleShot(100, buttons.button(QDialogButtonBox.Ok).click)
+                else:
+                    modal.reject()
+
+        timer.timeout.connect(handle)
+        timer.start()
+        export.trigger()
+        yield 1000
+        if mode == 'success':
+            for _ in range(60):
+                if target.exists() and not QImage(str(target)).isNull():
+                    break
+                yield 200
+        doc.waitForDone()
+        timer.stop()
+        assert seen and isinstance(seen[0], QFileDialog)
+        assert snapshot(doc) == before and doc.modified() and doc.fileName() == str(saved)
+        if mode == 'success':
+            image = QImage(str(target)).convertToFormat(QImage.Format_ARGB32)
+            assert (image.width(), image.height()) == (512, 384)
+            assert image.constBits().asstring(image.byteCount()) == bytes(doc.pixelData(0,0,512,384))
+        else:
+            assert not target.exists()
+            if mode == 'failure':
+                assert any(isinstance(d, QMessageBox) for d in seen)
+        print('PASS export', mode, flush=True)
+
+
+app.addExtension(Probe(app))

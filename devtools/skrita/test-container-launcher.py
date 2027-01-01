@@ -35,10 +35,12 @@ if sys.argv[1:3] == ['image', 'exists']: sys.exit(int(os.environ.get('NO_IMAGE',
     plugin.write_text('plugin')
     env['SKRITA_PLUGIN'] = str(plugin)
     env.pop('SKRITA_TRANSFORM_PLUGIN', None)
-    env.pop('SKRITA_UI_LIBRARY', None)
+    env['SKRITA_UI_LIBRARY'] = str(root / 'test-ui.so')
     assert 'SKRITA_TRANSFORM_PLUGIN' in run(drawing).stderr
     transform = root / 'kritatooltransform.so'
     transform.write_text('transform plugin')
+    assert 'SKRITA_UI_LIBRARY' in run(drawing).stderr
+    Path(env['SKRITA_UI_LIBRARY']).write_text('library')
     result = run(drawing)
     assert result.returncode == 0, result.stderr
     commands = [json.loads(line) for line in calls.read_text().splitlines()]

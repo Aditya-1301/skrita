@@ -182,8 +182,10 @@ def run(output_dir):
         for dialog in main.findChildren(QColorDialog, 'skrita_background_dialog'):
             dialog.reject()
         for document in reversed(owned):
+            document.waitForDone()
             document.setModified(False)
             document.close()
+            settle()
         if original is not None:
             app.setActiveDocument(original)
         (output / 'result.json').write_text(json.dumps(report, indent=2) + '\n')
