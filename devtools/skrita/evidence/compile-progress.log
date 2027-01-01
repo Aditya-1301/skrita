@@ -1,0 +1,44 @@
+[1/3560] Generating ts...
+[2/3560] Building C object 3rdparty_vendor/raqm/CMakeFiles/libraqm.dir/src/raqm-0.10.1/src/raqm.c.o
+cc1: warning: command-line option '-Wno-class-memaccess' is valid for C++/ObjC++ but not for C
+/src/3rdparty_vendor/raqm/src/raqm-0.10.1/src/raqm.c: In function '_raqm_create_hb_font':
+/src/3rdparty_vendor/raqm/src/raqm-0.10.1/src/raqm.c:887:31: warning: unused parameter 'rq' [-Wunused-parameter]
+  887 | _raqm_create_hb_font (raqm_t *rq,
+      |                       ~~~~~~~~^~
+/src/3rdparty_vendor/raqm/src/raqm-0.10.1/src/raqm.c: In function 'raqm_set_letter_spacing_range':
+/src/3rdparty_vendor/raqm/src/raqm-0.10.1/src/raqm.c:1183:37: warning: initialization discards 'const' qualifier from pointer target type [-Wdiscarded-qualifiers]
+ 1183 |     static char *tags[NUM_TAGS] = { "clig", "liga", "hlig", "dlig", "calt" };
+      |                                     ^~~~~~
+/src/3rdparty_vendor/raqm/src/raqm-0.10.1/src/raqm.c:1183:45: warning: initialization discards 'const' qualifier from pointer target type [-Wdiscarded-qualifiers]
+ 1183 |     static char *tags[NUM_TAGS] = { "clig", "liga", "hlig", "dlig", "calt" };
+      |                                             ^~~~~~
+/src/3rdparty_vendor/raqm/src/raqm-0.10.1/src/raqm.c:1183:53: warning: initialization discards 'const' qualifier from pointer target type [-Wdiscarded-qualifiers]
+ 1183 |     static char *tags[NUM_TAGS] = { "clig", "liga", "hlig", "dlig", "calt" };
+      |                                                     ^~~~~~
+/src/3rdparty_vendor/raqm/src/raqm-0.10.1/src/raqm.c:1183:61: warning: initialization discards 'const' qualifier from pointer target type [-Wdiscarded-qualifiers]
+ 1183 |     static char *tags[NUM_TAGS] = { "clig", "liga", "hlig", "dlig", "calt" };
+      |                                                             ^~~~~~
+/src/3rdparty_vendor/raqm/src/raqm-0.10.1/src/raqm.c:1183:69: warning: initialization discards 'const' qualifier from pointer target type [-Wdiscarded-qualifiers]
+ 1183 |     static char *tags[NUM_TAGS] = { "clig", "liga", "hlig", "dlig", "calt" };
+      |                                                                     ^~~~~~
+[3/3560] Linking C static library lib/liblibraqm.a
+[4/3560] Automatic MOC for target kritaversion
+[5/3560] Building CXX object libs/version/CMakeFiles/kritaversion.dir/kritaversion_autogen/mocs_compilation.cpp.o
+[6/3560] Building CXX object libs/version/CMakeFiles/kritaversion.dir/KritaVersionWrapper.cpp.o
+[7/3560] Linking CXX shared library bin/libkritaversion.so.20.0.0
+[8/3560] Creating library symlink bin/libkritaversion.so.20 bin/libkritaversion.so
+[9/3560] Automatic MOC for target kritaglobal
+[10/3560] Generating mo...
+[11/3560] Building CXX object libs/global/CMakeFiles/kritaglobal.dir/kritaglobal_autogen/mocs_compilation.cpp.o
+[12/3560] Building CXX object libs/global/CMakeFiles/kritaglobal.dir/kis_assert.cpp.o
+[13/3560] Building CXX object libs/global/CMakeFiles/kritaglobal.dir/kis_debug.cpp.o
+[14/3560] Building CXX object libs/global/CMakeFiles/kritaglobal.dir/kis_memory_leak_tracker.cpp.o
+[15/3560] Building CXX object libs/global/CMakeFiles/kritaglobal.dir/kis_shared.cpp.o
+[16/3560] Building CXX object libs/global/CMakeFiles/kritaglobal.dir/kis_dom_utils.cpp.o
+[17/3560] Building CXX object libs/global/CMakeFiles/kritaglobal.dir/kis_painting_tweaks.cpp.o
+[18/3560] Building CXX object libs/global/CMakeFiles/kritaglobal.dir/KisHandlePainterHelper.cpp.o
+[19/3560] Building CXX object libs/global/CMakeFiles/kritaglobal.dir/KisHandleStyle.cpp.o
+[20/3560] Building CXX object libs/global/CMakeFiles/kritaglobal.dir/kis_signal_compressor.cpp.o
+[21/3560] Building CXX object libs/global/CMakeFiles/kritaglobal.dir/kis_signal_compressor_with_param.cpp.o
+[22/3560] Building CXX object libs/global/CMakeFiles/kritaglobal.dir/kis_thread_safe_signal_compressor.cpp.o
+[23/3560] Building CXX object libs/global/CMakeFiles/kritaglobal.dir/kis_acyclic_signal_connector.cpp.o

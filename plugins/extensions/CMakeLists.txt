@@ -21,3 +21,8 @@ add_subdirectory( dbexplorer )
 if (ANDROID)
     add_subdirectory( spensettings )
 endif()
+
+option(SKRITA_BUILD_WORKSPACE "Build the Skrita desktop workspace plugin" OFF)
+if (SKRITA_BUILD_WORKSPACE)
+    add_subdirectory( skrita )
+endif()

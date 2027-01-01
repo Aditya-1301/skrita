@@ -365,6 +365,9 @@ void KisFreeTransformStrategy::paint(QPainter &gc, const KoColorDisplayRendererI
 
     gc.restore();
 
+    // Quick Transform supplies its own on-canvas manipulator.
+    if (property("skritaQuickTransform").toBool()) return;
+
     // Draw Handles
 
     QRectF handleRect =

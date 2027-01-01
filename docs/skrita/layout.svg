@@ -1,0 +1,60 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1440" height="1040" viewBox="0 0 1440 1040" role="img" aria-labelledby="title desc"><title id="title">Skrita original desktop layout reference</title><desc id="desc">Canvas-first layout with top toolbar, left favourites, right layers, floating brush and colour pucks, and a bottom-left lagoon shown expanded as an explanatory overlay.</desc><style>text{font-family:DejaVu Sans,sans-serif;font-size:18px;fill:#e9edef}.small{font-size:14px}.dark{fill:#394046}.note{fill:#252b30}</style><rect width="1440" height="1040" fill="#252b30"/><rect y="48" width="1440" height="852" fill="#71767a"/><rect x="292" y="128" width="862" height="650" rx="2" fill="#fffdf8"/><rect width="1440" height="48" fill="#394046"/>
+<text x="16" y="31" class="">File    Undo    Redo    Brush    Eraser    Mirror     |     Favourites    Layers     Reset layout     Advanced workspace</text>
+<rect x="16" y="72" width="64" height="484" rx="8" fill="#394046"/>
+<text x="20" y="94" class="small">FAV</text>
+<rect x="24" y="106" width="48" height="48" rx="4" fill="#52796b"/>
+<text x="27" y="135" class="small">Pencil</text>
+<rect x="24" y="160" width="48" height="48" rx="4" fill="#555f66"/>
+<text x="27" y="189" class="small">Ink</text>
+<rect x="24" y="214" width="48" height="48" rx="4" fill="#555f66"/>
+<text x="27" y="243" class="small">Flex</text>
+<rect x="24" y="268" width="48" height="48" rx="4" fill="#555f66"/>
+<text x="27" y="297" class="small">Round</text>
+<rect x="24" y="322" width="48" height="48" rx="4" fill="#555f66"/>
+<text x="27" y="351" class="small">Air</text>
+<rect x="24" y="376" width="48" height="48" rx="4" fill="#555f66"/>
+<text x="27" y="405" class="small" style="font-size:11px">Smudge</text>
+<rect x="24" y="430" width="48" height="48" rx="4" fill="#555f66"/>
+<text x="27" y="459" class="small">Mark</text>
+<rect x="24" y="484" width="48" height="48" rx="4" fill="#555f66"/>
+<text x="27" y="513" class="small">Erase</text>
+<circle cx="136" cy="136" r="32" fill="#394046" stroke="#d9dfe2" stroke-width="2"/>
+<text x="112" y="142" class="small">Brush</text>
+<rect x="114" y="174" width="44" height="44" rx="4" fill="#394046"/>
+<text x="121" y="202" class="small">Move</text>
+<circle cx="212" cy="136" r="32" fill="#b86854" stroke="#d9dfe2" stroke-width="2"/>
+<text x="188" y="142" class="small">Colour</text>
+<rect x="190" y="174" width="44" height="44" rx="4" fill="#394046"/>
+<text x="197" y="202" class="small">Move</text>
+<text x="105" y="245" class="small">Size ↔ / opacity ↕</text>
+<text x="105" y="266" class="small">Colour: click to open</text>
+<rect x="1192" y="72" width="232" height="450" rx="8" fill="#394046"/>
+<text x="1208" y="101" class="">Layers                 ×</text>
+<rect x="1200" y="120" width="216" height="44" rx="3" fill="#52796b"/>
+<text x="1210" y="148" class="">◉   Ink</text>
+<rect x="1200" y="172" width="216" height="44" rx="3" fill="#555f66"/>
+<text x="1210" y="200" class="">◉   Pencil</text>
+<rect x="1200" y="224" width="216" height="44" rx="3" fill="#555f66"/>
+<text x="1210" y="252" class="">◉   Paper</text>
+<text x="1208" y="503" class="small">+ Add        Delete</text>
+<text x="520" y="450" class="note">Document / drawing surface</text>
+<path d="M36 864 L232 864 A196 196 0 0 0 36 668 Z" fill="#394046" fill-opacity="0.95" stroke="#b3bfc3"/>
+<path d="M36 864 L225.3 813.3" stroke="#69767d"/>
+<path d="M36 864 L205.7 766.0" stroke="#69767d"/>
+<path d="M36 864 L174.6 725.4" stroke="#69767d"/>
+<path d="M36 864 L134.0 694.3" stroke="#69767d"/>
+<path d="M36 864 L86.7 674.7" stroke="#69767d"/>
+<text x="164" y="844" class="small">Favourites</text>
+<text x="154" y="806" class="small">Layers</text>
+<text x="134" y="772" class="small">Colour</text>
+<text x="106" y="744" class="small">Pucks</text>
+<text x="72" y="724" class="small">Undo</text>
+<text x="34" y="714" class="small">Navigate</text>
+<rect x="8" y="836" width="56" height="56" rx="14" fill="#52796b"/>
+<text x="15" y="870" class="small">Menu</text>
+<text x="280" y="828" class="">Lagoon shown expanded for explanation; collapsed on entry.</text>
+<text x="280" y="856" class="">Press launcher → drag inward → release sector once. Escape cancels.</text>
+<text x="24" y="937" class="">ADI-22 · Original schematic · 1440 × 900 logical workspace above</text>
+<text x="24" y="972" class="small">Primary targets ≥44 DIP · Palettes move by header · Pucks move by separate grip · Advanced workspace restores Krita</text>
+<text x="24" y="1005" class="small">At smaller widths: collapse layers first, then favourites; keep targets full size and use scroll/overflow.</text>
+</svg>

@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- SPDX-License-Identifier: GPL-2.0-or-later -->
+<ActionCollection version="2" name="Krita">
+  <Actions category="Skrita">
+    <text>Skrita workspace</text>
+    <Action name="skrita_reset_layout">
+      <text>Reset Skrita layout</text>
+      <toolTip>Reset Skrita overlay positions without changing the document</toolTip>
+      <shortcut>Ctrl+Shift+F12</shortcut>
+      <activationFlags>0</activationFlags>
+      <activationConditions>0</activationConditions>
+    </Action>
+  </Actions>
+</ActionCollection>

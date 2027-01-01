@@ -1,0 +1,163 @@
+{
+  "schema_version": 1,
+  "resource_type": "paintoppresets",
+  "default_role": "graphite_pencil",
+  "initial_opacity_percent": 100,
+  "bundle": {
+    "path": "krita/data/bundles/Krita_4_Default_Resources.bundle",
+    "sha256": "4180f474052305e9de6eaac1d832c1ddeb0654142bcde2eb2460629cf23796d0",
+    "license_metadata": "CC-0",
+    "license_evidence": "meta.xml: meta:meta-userdefined[name=license]"
+  },
+  "resolution_order": [
+    "md5",
+    "filename",
+    "resource_name"
+  ],
+  "missing_policy": "unavailable_with_resource_picker",
+  "presets": [
+    {
+      "role": "graphite_pencil",
+      "initial_size_px": 8,
+      "resource_name": "c)_Pencil-2",
+      "filename": "c)_Pencil-2.kpp",
+      "bundle_member": "paintoppresets/c)_Pencil-2.kpp",
+      "md5": "76ac427825552b9a091ad2f853e0675c",
+      "sha256": "e1efbe1c0363ca566f5a4c6e170aa5e5eb34db397f4aef38e1375f8485e56ea3",
+      "paintop_id": "paintbrush",
+      "verified_parameters": {
+        "PressureSize": "true",
+        "CompositeOp": "normal",
+        "EraserMode": "false"
+      },
+      "declared_dependencies": []
+    },
+    {
+      "role": "hard_ink_pen",
+      "initial_size_px": 6,
+      "resource_name": "d)_Ink-1_Precision",
+      "filename": "d)_Ink-1_Precision.kpp",
+      "bundle_member": "paintoppresets/d)_Ink-1_Precision.kpp",
+      "md5": "73a7c86c56965af1e9eecf96c2afad15",
+      "sha256": "7968039caf353f0ef79b35a07ca7fc47fa262f8e7afaab2df4b280af1ac20721",
+      "paintop_id": "paintbrush",
+      "verified_parameters": {
+        "PressureSize": "true",
+        "CompositeOp": "normal",
+        "EraserMode": "false"
+      },
+      "declared_dependencies": [
+        {
+          "bundle_member": "brushes/abominable_snowman.png",
+          "sha256": "d90383dc9cfdedf0d6fb0bb94b1f325e077d85131ab4c16da17e0a941979e1ce"
+        }
+      ]
+    },
+    {
+      "role": "pressure_ink_pen",
+      "initial_size_px": 10,
+      "resource_name": "d)_Ink-3_Gpen",
+      "filename": "d)_Ink-3_Gpen.kpp",
+      "bundle_member": "paintoppresets/d)_Ink-3_Gpen.kpp",
+      "md5": "5bac4fba78a7923542a85fbd8aff3443",
+      "sha256": "f8581f23e83d7f1fc607fb12482e90ddb05c7ae3e7da39609a09c63c2ed5e60e",
+      "paintop_id": "paintbrush",
+      "verified_parameters": {
+        "PressureSize": "true",
+        "CompositeOp": "normal",
+        "EraserMode": "false"
+      },
+      "declared_dependencies": []
+    },
+    {
+      "role": "opaque_round_paint",
+      "initial_size_px": 24,
+      "resource_name": "b)_Basic-5_Size",
+      "filename": "b)_Basic-5_Size_default.kpp",
+      "bundle_member": "paintoppresets/b)_Basic-5_Size_default.kpp",
+      "md5": "9a3acfed6edc51407b6d6b521e6c6e7a",
+      "sha256": "901959e9c7e663062083deb091b72d083538cf3fb9d2c5364e397777f9e0019e",
+      "paintop_id": "paintbrush",
+      "verified_parameters": {
+        "PressureSize": "true",
+        "CompositeOp": "normal",
+        "EraserMode": "false"
+      },
+      "declared_dependencies": []
+    },
+    {
+      "role": "soft_airbrush",
+      "initial_size_px": 80,
+      "resource_name": "b)_Airbrush_Soft",
+      "filename": "b)_Airbrush_Soft.kpp",
+      "bundle_member": "paintoppresets/b)_Airbrush_Soft.kpp",
+      "md5": "19013b99bc354d53263bbda966197d9b",
+      "sha256": "a2dcb08917e5cb1a3cbf92fc40a00f9b8a4a3f01beb46e0812e87cf8bb374c1b",
+      "paintop_id": "paintbrush",
+      "verified_parameters": {
+        "PressureSize": "false",
+        "PressureOpacity": "true",
+        "CompositeOp": "normal",
+        "EraserMode": "false",
+        "SmudgeRateValue": "1",
+        "ColorRateValue": "1"
+      },
+      "declared_dependencies": []
+    },
+    {
+      "role": "smudge",
+      "initial_size_px": 32,
+      "resource_name": "k)_Blender_Basic",
+      "filename": "k)_Blender_Basic.kpp",
+      "bundle_member": "paintoppresets/k)_Blender_Basic.kpp",
+      "md5": "06c08910b326f152d5cdc8e86af92f9d",
+      "sha256": "694475586ae709e799ef21c8e153bfe7bb436c86aa93e4ac1c8c59b3cbef30a7",
+      "paintop_id": "colorsmudge",
+      "verified_parameters": {
+        "PressureSize": "true",
+        "CompositeOp": "normal",
+        "EraserMode": "false",
+        "SmudgeRateValue": "1",
+        "ColorRateValue": "0.5"
+      },
+      "declared_dependencies": []
+    },
+    {
+      "role": "broad_marker",
+      "initial_size_px": 32,
+      "resource_name": "e)_Marker_Chisel_Smooth",
+      "filename": "e)_Marker_Chisel_Smooth.kpp",
+      "bundle_member": "paintoppresets/e)_Marker_Chisel_Smooth.kpp",
+      "md5": "32e18b96b920dea508564430e7e1099b",
+      "sha256": "b36ea47e6768214c707c6b1337e26e712e6f66e08bb254caa53913a25e97b5b4",
+      "paintop_id": "paintbrush",
+      "verified_parameters": {
+        "PressureSize": "true",
+        "CompositeOp": "normal",
+        "EraserMode": "false"
+      },
+      "declared_dependencies": [
+        {
+          "bundle_member": "brushes/abominable_snowman.png",
+          "sha256": "d90383dc9cfdedf0d6fb0bb94b1f325e077d85131ab4c16da17e0a941979e1ce"
+        }
+      ]
+    },
+    {
+      "role": "soft_eraser",
+      "initial_size_px": 40,
+      "resource_name": "a)_Eraser_Soft",
+      "filename": "a)_Eraser_Soft.kpp",
+      "bundle_member": "paintoppresets/a)_Eraser_Soft.kpp",
+      "md5": "58402263d24e6a36586fa11e4d275eca",
+      "sha256": "69d3b5f138c89936bc7182ace943b91379531b1721b8f990aa678d408de53c7f",
+      "paintop_id": "paintbrush",
+      "verified_parameters": {
+        "PressureSize": "true",
+        "CompositeOp": "erase",
+        "EraserMode": "false"
+      },
+      "declared_dependencies": []
+    }
+  ]
+}

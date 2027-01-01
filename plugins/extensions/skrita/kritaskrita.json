@@ -1,0 +1,7 @@
+{
+    "Id": "Skrita Workspace",
+    "Type": "Service",
+    "X-KDE-Library": "kritaskrita",
+    "X-KDE-ServiceTypes": ["Krita/ViewPlugin"],
+    "X-Krita-Version": "28"
+}
