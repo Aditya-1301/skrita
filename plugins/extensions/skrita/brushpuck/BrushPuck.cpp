@@ -7,6 +7,7 @@
 #include <KisDocument.h>
 #include <kis_canvas_resource_provider.h>
 #include <kis_node.h>
+#include <kis_image_config.h>
 #include <KoCanvasResourceProvider.h>
 #include <QApplication>
 #include <QAction>
@@ -65,6 +66,7 @@ private:
     bool begin(QPointF global, bool pen, qint64 id, bool grip) {
         if (pressed || cancelledTail || editor || !editable()) return false;
         previousFocus = QApplication::focusWidget();
+        maxSize = KisImageConfig(true).maxBrushSize();
         startSize = resources()->size(); startOpacity = resources()->opacity() * 100;
         origin = global; startPosition = pos(); moving = grip; axis = SkritaBrush::Axis::None;
         tablet = pen; pointer = id; pressed = true;
@@ -82,7 +84,7 @@ private:
             p.setY(qBound(0, p.y(), qMax(0, parentWidget()->height() - height()))); move(p);
         } else {
             if (axis == SkritaBrush::Axis::None) axis = SkritaBrush::axis(d.x(), d.y());
-            if (axis == SkritaBrush::Axis::Size) values(SkritaBrush::size(startSize, d.x()), startOpacity);
+            if (axis == SkritaBrush::Axis::Size) values(SkritaBrush::size(startSize, d.x(), maxSize), startOpacity);
             if (axis == SkritaBrush::Axis::Opacity) values(startSize, SkritaBrush::opacity(startOpacity, d.y()));
         }
         update();
@@ -101,7 +103,7 @@ private:
         auto *panel = new QWidget(parentWidget()); editor = panel;
         SkritaVisual::apply(panel); panel->setAutoFillBackground(true); panel->setAccessibleName(tr("Brush numeric controls"));
         auto *layout = new QFormLayout(panel);
-        auto *size = new QDoubleSpinBox(panel); size->setRange(1, 1000); size->setSuffix(tr(" px")); size->setValue(resources()->size()); size->setAccessibleName(tr("Size in document pixels"));
+        auto *size = new QDoubleSpinBox(panel); size->setRange(0.01, KisImageConfig(true).maxBrushSize()); size->setSuffix(tr(" px")); size->setValue(resources()->size()); size->setAccessibleName(tr("Size in document pixels"));
         auto *opacity = new QDoubleSpinBox(panel); opacity->setRange(0, 100); opacity->setSuffix(tr(" %")); opacity->setValue(resources()->opacity()*100); opacity->setAccessibleName(tr("Opacity percent"));
         size->setMinimumHeight(44); opacity->setMinimumHeight(44);
         layout->addRow(tr("Size"), size); layout->addRow(tr("Opacity"), opacity);
@@ -212,7 +214,7 @@ private:
         p.setPen(sizeDrag ? active : ink);
         labelFont.setBold(sizeDrag);
         p.setFont(labelFont);
-        p.drawText(QRect(9,44,88,16),Qt::AlignCenter,tr("%1 px").arg(size,0,'f',1));
+        p.drawText(QRect(9,44,88,16),Qt::AlignCenter,tr("%1 px").arg(size,0,'f',size < 1 ? 2 : 1));
         labelFont.setBold(opacityDrag);
         p.setFont(labelFont);
         p.setPen(opacityDrag ? active : ink);
@@ -230,7 +232,7 @@ private:
     qint64 pointer = 0;
     QPointF origin;
     QPoint startPosition;
-    double startSize = 1, startOpacity = 100;
+    double maxSize = 1000, startSize = 1, startOpacity = 100;
     SkritaBrush::Axis axis = SkritaBrush::Axis::None;
 };
 }

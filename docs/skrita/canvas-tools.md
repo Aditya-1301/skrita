@@ -1,8 +1,14 @@
-# Canvas tools — feedback 7, 8, 9
+# Canvas tools
 
 The compact toolbar includes **Flip View**, **Symmetry**, **Lasso** and
 **Transform**. `SkritaWorkspace.cpp` installs them using `addSkritaCanvasTools`
 from `plugins/extensions/skrita/CanvasTools.h`.
+
+## Flood Fill
+
+Choose **Fill** beside **Draw**, or press **F** with the default shortcuts. Tap inside a region to fill it with the foreground colour. A selection limits the fill. Undo reverses the fill in one step.
+
+Open the arrow on **Fill** for **Tolerance** and **Sample all layers**. Higher tolerance includes more similar colours. With sampling off, the active layer alone determines boundaries. Turn it on to colour a blank layer under line art while using the visible outlines to contain the fill. Only the active layer receives paint. Choose **Draw** to resume brushing.
 
 ## Flip View
 

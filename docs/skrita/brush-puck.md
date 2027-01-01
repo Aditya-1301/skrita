@@ -16,7 +16,7 @@ The registered Brush controls toggle can also be used by the lagoon integration;
 
 ## Behavior
 
-Primary mouse/pen press snapshots native window resource size and opacity; pressure is ignored. At 8 logical pixels, larger absolute axis locks (horizontal wins ties). Horizontal size scales by `2^(dx/80)` bounded to 1–1000 document pixels; vertical opacity changes by `-dy/2` percentage points bounded to 0–100. The other snapshot value stays fixed. HUD displays live values and locked axis. Shared `KisCanvasResourceProvider::setSize/setOpacity` update native state; resource-manager signals repaint the puck after toolbar/preset changes.
+Primary mouse/pen press snapshots native window resource size and opacity; pressure is ignored. At 8 logical pixels, larger absolute axis locks (horizontal wins ties). Horizontal size scales by `2^(dx/80)` bounded from 0.01 document pixels to the configured maximum brush size; vertical opacity changes by `-dy/2` percentage points bounded to 0–100. The other snapshot value stays fixed. HUD displays live values and locked axis. Shared `KisCanvasResourceProvider::setSize/setOpacity` update native state; resource-manager signals repaint the puck after toolbar/preset changes.
 
 Click or Space/Enter opens a child numeric panel with 44-DIP spin boxes and Apply/Cancel. Edits are staged until Apply/Enter; cancellation leaves resource state unchanged. Outside press closes and owns its release. Numeric controls have explicit units and accessible names. Painting shortcut overrides are accepted during numeric editing. Focus returns to the previous live visible widget after completion/cancellation.
 

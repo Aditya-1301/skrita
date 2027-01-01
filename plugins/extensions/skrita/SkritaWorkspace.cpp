@@ -26,6 +26,15 @@
 #include <QLabel>
 #include <QShortcut>
 #include <QMenu>
+#include <QWidgetAction>
+#include <QSlider>
+#include <KoToolBase.h>
+#include <KoGroupButton.h>
+#include <KisOptionButtonStrip.h>
+#include <KisOptionCollectionWidget.h>
+#include <kis_slider_spin_box.h>
+#include <canvas/kis_canvas2.h>
+#include <kis_canvas_resource_provider.h>
 #include <QMenuBar>
 #include <QMdiSubWindow>
 #include <QTabBar>
@@ -76,6 +85,89 @@ void setToolbarIcon(QToolButton *button, QAction *action, const QString &name)
     // Native action state changes must retain its local presentation without
     // changing the shared action's icon in menus or other native command consumers.
     QObject::connect(action, &QAction::changed, button, [button, icon] { button->setIcon(icon); });
+}
+
+// Use the fill tool's live controls so the next tap uses the new settings
+// without recreating the tool or opening the native options docker.
+void setupFill(QToolButton *button, QAction *action, KisViewManager *view)
+{
+    auto menu = new QMenu(button);
+    button->setMenu(menu);
+    button->setPopupMode(QToolButton::MenuButtonPopup);
+    button->setObjectName(QStringLiteral("skrita_fill"));
+    button->setAccessibleName(i18n("Flood Fill"));
+    button->setStyleSheet(QStringLiteral(
+        "QToolButton::menu-button { width: 20px; background: #e4e6e7; border: 0; border-left: 1px solid #b9bec2; }"
+        "QToolButton::menu-button:hover { background: #c8e3fa; }"));
+    menu->setStyleSheet(QStringLiteral(
+        "QMenu, QMenu QLabel { color: #45484a; background: #f1f1f1; }"
+        "QMenu::item { min-height: 32px; padding: 4px 28px; }"
+        "QMenu::item:selected { background: #c8e3fa; color: #123f69; }"));
+    auto row = new QWidget(menu);
+    auto layout = new QVBoxLayout(row);
+    auto label = new QLabel(row);
+    auto slider = new QSlider(Qt::Horizontal, row);
+    slider->setObjectName(QStringLiteral("skrita_fill_tolerance"));
+    slider->setAccessibleName(i18n("Fill tolerance"));
+    slider->setMinimumSize(200, 36);
+    layout->addWidget(label);
+    layout->addWidget(slider);
+    auto tolerance = new QWidgetAction(menu);
+    tolerance->setDefaultWidget(row);
+    menu->addAction(tolerance);
+    auto sample = menu->addAction(i18n("Sample all layers"));
+    sample->setObjectName(QStringLiteral("skrita_fill_all_layers"));
+    sample->setCheckable(true);
+    auto sync = [button, view] {
+        button->setText(i18n("Fill"));
+        button->setToolTip(i18n("Fill a connected area with the foreground colour. Open the arrow for tolerance and layer sampling."));
+        button->setCheckable(true);
+        button->setChecked(view->toolManager()->activeToolId() == QStringLiteral("KritaFill/KisToolFill"));
+    };
+    sync();
+    QObject::connect(action, &QAction::changed, button, sync);
+    QObject::connect(view->toolManager(), &KoToolManager::changedTool, button, sync);
+    QObject::connect(action, &QAction::triggered, button, [view] {
+        if (view->canvasBase()) view->canvasResourceProvider()->setEraserMode(false);
+    });
+    auto connections = QSharedPointer<QList<QMetaObject::Connection>>::create();
+    QObject::connect(menu, &QMenu::aboutToShow, button, [=] {
+        for (const auto &connection : *connections) QObject::disconnect(connection);
+        connections->clear();
+        if (!button->isChecked()) action->trigger();
+        slider->setEnabled(false);
+        sample->setEnabled(false);
+        label->setText(i18n("Tolerance"));
+        if (!view->canvasBase() || !button->isChecked()) return;
+        auto tool = view->toolManager()->toolById(view->canvasBase(), QStringLiteral("KritaFill/KisToolFill"));
+        if (!tool) return;
+        for (auto widget : tool->optionWidgets()) {
+            auto options = qobject_cast<KisOptionCollectionWidget *>(widget.data());
+            if (!options) continue;
+            using Section = KisOptionCollectionWidgetWithHeader;
+            auto extent = options->widgetAs<Section *>("sectionRegionExtent");
+            auto reference = options->widgetAs<Section *>("sectionReference");
+            auto threshold = extent ? extent->widgetAs<KisSliderSpinBox *>("sliderThreshold") : nullptr;
+            auto strip = reference ? reference->primaryWidgetAs<KisOptionButtonStrip *>() : nullptr;
+            if (threshold) {
+                slider->setRange(threshold->minimum(), threshold->maximum());
+                slider->setValue(threshold->value());
+                label->setText(i18n("Tolerance: %1", slider->value()));
+                slider->setEnabled(true);
+                *connections << QObject::connect(slider, &QSlider::valueChanged, threshold, [threshold, label](int value) {
+                    threshold->setValue(value);
+                    label->setText(i18n("Tolerance: %1", value));
+                });
+            }
+            if (strip && strip->buttons().size() >= 2) {
+                sample->setChecked(strip->button(1)->isChecked());
+                sample->setEnabled(true);
+                *connections << QObject::connect(sample, &QAction::triggered, strip, [strip](bool all) {
+                    strip->button(all ? 1 : 0)->setChecked(true);
+                });
+            }
+        }
+    });
 }
 
 // Separate file: never store the minimal layout in Krita's normal workspace entry.
@@ -186,7 +278,7 @@ void SkritaWorkspace::initialize()
     menu->addAction(m_reset);
     file->setMenu(menu);
     m_toolbar->addWidget(file);
-    for (const char *id : {"edit_undo", "edit_redo", "KritaShape/KisToolBrush", "erase_action"}) addNativeAction(id);
+    for (const char *id : {"edit_undo", "edit_redo", "KritaShape/KisToolBrush", "KritaFill/KisToolFill", "erase_action"}) addNativeAction(id);
     m_toolbar->addSeparator();
     addSkritaCanvasTools(m_toolbar, viewManager());
     // Keep a compact insertion point for component toggles.
@@ -320,7 +412,6 @@ void SkritaWorkspace::initialize()
                         if (!show) Q_EMIT cancelInteractions();
                         widget->setVisible(show);
                         saveOverlay(id);
-                        updateEmptyShell();
                         clampOverlays();
                         raiseOverlays();
                     });
@@ -347,10 +438,15 @@ void SkritaWorkspace::addNativeAction(const char *id)
             {QStringLiteral("edit_undo"), QStringLiteral("edit-undo")},
             {QStringLiteral("edit_redo"), QStringLiteral("edit-redo")},
             {QStringLiteral("KritaShape/KisToolBrush"), QStringLiteral("krita_tool_freehand")},
+            {QStringLiteral("KritaFill/KisToolFill"), QStringLiteral("krita_tool_color_fill")},
             {QStringLiteral("erase_action"), QStringLiteral("draw-eraser")}
         };
         setToolbarIcon(qobject_cast<QToolButton *>(m_toolbar->widgetForAction(action)), action,
                        icons.value(QString::fromLatin1(id)));
+        if (QString::fromLatin1(id) == QStringLiteral("KritaFill/KisToolFill")) {
+            if (auto button = qobject_cast<QToolButton *>(m_toolbar->widgetForAction(action)))
+                setupFill(button, action, viewManager());
+        }
         if (QString::fromLatin1(id) == QStringLiteral("KritaShape/KisToolBrush")) {
             auto button = qobject_cast<QToolButton *>(m_toolbar->widgetForAction(action));
             if (button) {
@@ -566,15 +662,7 @@ void SkritaWorkspace::updateEmptyShell()
         }
     }
     m_showingDocument = !empty;
-    for (const auto &overlay : m_overlays) {
-        if (overlay.toggle) {
-            overlay.toggle->setEnabled(!empty);
-            const auto colour = m_overlays.value(QStringLiteral("colour_puck")).widget;
-            const bool complete = overlay.toggle != m_overlays.value(QStringLiteral("brush_puck")).toggle
-                || !colour || !colour->isHidden();
-            overlay.toggle->setChecked(!empty && complete && overlay.widget && !overlay.widget->isHidden());
-        }
-    }
+    syncOverlayToggles();
     // Resolve responsive defaults at document entry, not at the undersized
     // welcome/startup geometry. Explicit saved preferences still win.
     if (enteringDocument) showOverlays();
@@ -675,13 +763,24 @@ bool SkritaWorkspace::registerOverlay(const QString &id, QWidget *widget, const 
     return true;
 }
 
+void SkritaWorkspace::syncOverlayToggles()
+{
+    const auto colour = m_overlays.value(QStringLiteral("colour_puck")).widget;
+    for (auto it = m_overlays.cbegin(); it != m_overlays.cend(); ++it) {
+        if (!it->toggle) continue;
+        const bool complete = it.key() != QStringLiteral("brush_puck") || !colour || !colour->isHidden();
+        it->toggle->setEnabled(m_showingDocument);
+        it->toggle->setChecked(m_showingDocument && complete && it->widget && !it->widget->isHidden());
+    }
+}
+
 void SkritaWorkspace::saveOverlay(const QString &id)
 {
     auto it = m_overlays.find(id);
     if (!m_active || !m_showingDocument || it == m_overlays.end() || !it->widget) return;
     it->visible = !it->widget->isHidden();
     if (id == QStringLiteral("favourites") && it->visible) clampOverlays();
-    if (it->toggle) it->toggle->setChecked(m_showingDocument && it->visible);
+    syncOverlayToggles();
     QScopedPointer<QSettings> cfg(settings(nullptr));
     cfg->setValue("overlays/" + id + "/geometry", it->widget->geometry());
     cfg->setValue("overlays/" + id + "/visible", it->visible);
@@ -769,9 +868,13 @@ void SkritaWorkspace::resetLayout()
 void SkritaWorkspace::fitToolbar()
 {
     if (!m_toolbar) return;
-    const bool compact = m_toolbar->width() < 1080;
+    const bool compact = m_toolbar->width() < 1170;
+    if (auto fill = m_toolbar->findChild<QToolButton *>(QStringLiteral("skrita_fill"))) {
+        fill->setMinimumWidth(compact ? 60 : 94);
+        fill->setToolButtonStyle(compact ? Qt::ToolButtonIconOnly : Qt::ToolButtonTextBesideIcon);
+    }
     if (auto title = m_toolbar->findChild<QAction *>(QStringLiteral("skrita_document_title")))
-        title->setVisible(m_toolbar->width() >= 1200);
+        title->setVisible(m_toolbar->width() >= 1300);
     if (auto indicator = m_toolbar->findChild<QToolButton *>(QStringLiteral("skrita_current_brush_indicator"))) {
         indicator->setToolButtonStyle(compact ? Qt::ToolButtonIconOnly : Qt::ToolButtonTextBesideIcon);
         indicator->setMinimumWidth(compact ? 44 : 148);

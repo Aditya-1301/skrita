@@ -61,6 +61,7 @@ private:
     void clampOverlays();
     void fitToolbar();
     void showOverlays();
+    void syncOverlayToggles();
     void exitCanvasOnly();
     QAction *nativeAction(const char *id) const;
     void addNativeAction(const char *id);

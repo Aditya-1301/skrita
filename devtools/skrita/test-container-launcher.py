@@ -34,10 +34,16 @@ if sys.argv[1:3] == ['image', 'exists']: sys.exit(int(os.environ.get('NO_IMAGE',
     plugin = root / 'plugin.so'
     plugin.write_text('plugin')
     env['SKRITA_PLUGIN'] = str(plugin)
+    env.pop('SKRITA_TRANSFORM_PLUGIN', None)
+    env.pop('SKRITA_UI_LIBRARY', None)
+    assert 'SKRITA_TRANSFORM_PLUGIN' in run(drawing).stderr
+    transform = root / 'kritatooltransform.so'
+    transform.write_text('transform plugin')
     result = run(drawing)
     assert result.returncode == 0, result.stderr
     commands = [json.loads(line) for line in calls.read_text().splitlines()]
     command = commands[-1]
+    assert f'{transform}:/opt/skrita/lib/x86_64-linux-gnu/kritaplugins/kritatooltransform.so:ro' in command
     assert '--nosplash' in command
     assert command[-1] == '/skrita/artwork/' + drawing.name
     assert f'{profile}:/skrita/profile:rw' in command

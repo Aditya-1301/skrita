@@ -3,6 +3,7 @@
 #include "PaletteStyle.h"
 #include "../SkritaWorkspace.h"
 #include <KisViewManager.h>
+#include <KoToolManager.h>
 #include <KisResourceModel.h>
 #include <KisTagModel.h>
 #include <KisTagFilterResourceProxyModel.h>
@@ -598,6 +599,12 @@ private:
         QJsonArray list; for (const auto &e : entries) list.append(e.identity);
         QSettings settings; settings.setValue(QStringLiteral("skrita/brushes/favouritesV1"), QJsonDocument(list).toJson(QJsonDocument::Compact));
     }
+    bool leaveFillForBrush() {
+        auto manager = vm->toolManager();
+        if (manager->activeToolId() != QStringLiteral("KritaFill/KisToolFill")) return false;
+        manager->switchToolRequested(QStringLiteral("KritaShape/KisToolBrush"));
+        return true;
+    }
     Entry makeEntry(QJsonObject id, KisPaintOpPresetSP preset = {}) {
         Entry entry; entry.identity = id; entry.preset = preset;
         entry.tile = button(id.value("role").toString().replace('_', ' '), QString());
@@ -613,9 +620,14 @@ private:
                 removalIndex = activeTagUrl.isEmpty() ? i : -1;
                 if (!selected.preset) { if (activeTagUrl.isEmpty()) openPicker(i); sync(); return; }
                 auto preset = installed(selected.preset); if (!preset) { queueResourceRefresh(); return; }
-                const auto current = vm->canvasResourceProvider()->currentPreset();
-                if (current && current->resourceId() == preset->resourceId()) { sync(); openProperties(); return; }
                 const QJsonObject id = selected.identity;
+                const bool wasFilling = leaveFillForBrush();
+                const auto current = vm->canvasResourceProvider()->currentPreset();
+                if (current && current->resourceId() == preset->resourceId()) {
+                    sync();
+                    if (!wasFilling) openProperties();
+                    return;
+                }
                 vm->paintOpBox()->resourceSelected(preset);
                 QSettings settings;
                 const QString key = QStringLiteral("skrita/brushes/initialized/") + id.value("role").toString();
@@ -847,9 +859,10 @@ private:
     void useInstalled(KoResourceSP resource, bool repeatProperties) {
         if (!editable() || !picker || !picker->isVisible()) return;
         auto p = installed(resource); if (!p) return;
+        const bool wasFilling = leaveFillForBrush();
         const auto current = vm->canvasResourceProvider()->currentPreset();
         if (current && current->resourceId() == p->resourceId()) {
-            if (repeatProperties) openProperties();
+            if (repeatProperties && !wasFilling) openProperties();
         } else vm->paintOpBox()->resourceSelected(p);
         sync();
     }
