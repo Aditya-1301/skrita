@@ -40,7 +40,7 @@ def run(args=None):
                       label+' production Skrita presentation and palette active')
             check(not any(d.isVisible() for d in main.findChildren(QDockWidget)),label+' no native dock panels')
             check(not main.menuBar().isVisible(),label+' native menubar hidden')
-            check([t.objectName() for t in main.findChildren(QToolBar) if t.isVisible()]==['skrita_compact_toolbar'],label+' only compact toolbar')
+            check([t.objectName() for t in main.findChildren(QToolBar) if t.isVisible()]==['skrita_menu_bar', 'skrita_compact_toolbar'],label+' only Skrita menu and toolbar')
         more=next(b for b in palette.findChildren(QToolButton) if b.accessibleName()=='Layer actions')
         # Open the real menu with a pointer, then activate its advanced row.
         menu=more.menu();action=next(a for a in menu.actions() if a.text()=='Advanced layer controls')

@@ -294,6 +294,20 @@ class Probe(Extension):
             drawing_view = win.activeView()
             if phase == 'write':
                 check_new_drawing(doc)
+            window_menu = w.findChild(QToolButton, 'skrita_window_button')
+            controls = {a.objectName(): a for a in window_menu.menu().actions() if a.isCheckable()}
+            restored = ('skrita_show_toolbar', 'skrita_show_lagoon', 'skrita_show_brush_puck',
+                        'skrita_show_brush_properties')
+            if phase == 'read':
+                yield 400
+                assert window_menu.isVisible()
+                assert [controls[key].isChecked() for key in restored] == [False, False, False, True]
+                assert w.findChild(QWidget, 'skrita_overlay_brush_properties').isVisible()
+                assert w.findChild(QWidget, 'skrita_overlay_colour_puck').isVisible()
+                for key in reversed(restored):
+                    controls[key].trigger()
+                yield 300
+                print('PASS Window preferences survived restart', flush=True)
             check_pressure(w, phase == 'read')
             yield 400
             if phase == 'write':
@@ -370,6 +384,11 @@ class Probe(Extension):
                 doc.waitForDone()
                 assert not doc.modified() and doc.activeNode().opacity() == 176
                 state.write_text(json.dumps(snapshot(doc)))
+                for key in restored:
+                    controls[key].trigger()
+                yield 400
+                assert window_menu.isVisible()
+                assert [controls[key].isChecked() for key in restored] == [False, False, False, True]
             else:
                 other = app.createDocument(64, 64, 'Other', 'RGBA', 'U8',
                                            'sRGB-elle-V2-srgbtrc.icc', 72)

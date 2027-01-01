@@ -547,7 +547,7 @@ protected:
         queueTileLayout();
     }
     void hideEvent(QHideEvent *e) override {
-        cancelInteractions();
+        cancelInteractions(false);
         if (auto *toggle = findChild<QAction *>(QStringLiteral("skrita_toggle_favourites"))) toggle->setChecked(false);
         QWidget::hideEvent(e);
     }
@@ -556,12 +556,12 @@ private:
         auto *b = new ReleaseButton(this); b->setIconSize(QSize(22,22)); b->setAccessibleName(name); b->setToolTip(tip); return b;
     }
     bool editable() const { return ready && ws && vm && ws->isActive() && ws->activeDocument() && vm->activeNode() && vm->activeNode()->isEditable(); }
-    void cancelInteractions() {
+    void cancelInteractions(bool dismissLibrary = true) {
         for (auto *b : findChildren<QToolButton *>()) if (auto *safe = dynamic_cast<ReleaseButton *>(b)) safe->cancel();
         if (picker) for (auto *b : picker->findChildren<QToolButton *>()) if (auto *safe = dynamic_cast<ReleaseButton *>(b)) safe->cancel();
         if (moving) { move(moveStart); moving = false; }
         if (resizing) { setGeometry(resizeStart); resizing = false; }
-        closeLibrary();
+        if (dismissLibrary) closeLibrary();
     }
     static QJsonObject identity(KisPaintOpPresetSP p) {
         return {{"md5", p->md5Sum()}, {"filename", p->filename()}, {"resource_name", p->name()}, {"paintop_id", p->paintOp().id()}, {"replacement", true}};

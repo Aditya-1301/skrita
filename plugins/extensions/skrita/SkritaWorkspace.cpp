@@ -243,6 +243,17 @@ void SkritaWorkspace::initialize()
             entry->menu()->addAction(m_reset);
         }
     }
+    // Keep File and Window reachable even with every drawing control hidden.
+    m_menuStrip = new QToolBar(i18n("Menu bar"), m_window);
+    m_menuStrip->setObjectName(QStringLiteral("skrita_menu_bar"));
+    m_menuStrip->setMovable(false);
+    m_menuStrip->setFloatable(false);
+    m_menuStrip->setStyleSheet(QStringLiteral(
+        "QToolBar#skrita_menu_bar { background:#f1f1f1; border:0; }"
+        "QToolBar#skrita_menu_bar QToolButton { color:#343434; padding:0 10px; background:transparent; border:0; }"
+        "QToolBar#skrita_menu_bar QToolButton:hover, QToolBar#skrita_menu_bar QToolButton:pressed { background:#c8e3fa; }"
+        "QToolBar#skrita_menu_bar QToolButton::menu-indicator { image:none; }"));
+    m_window->addToolBar(Qt::TopToolBarArea, m_menuStrip);
     m_toolbar = new QToolBar(i18n("Skrita"), m_window);
     m_toolbar->setObjectName(QStringLiteral("skrita_compact_toolbar"));
     m_toolbar->setMovable(false);
@@ -264,7 +275,7 @@ void SkritaWorkspace::initialize()
             connect(action, &QAction::triggered, this, [this] { Skrita::newDrawing(m_window); });
         }
     }
-    auto file = new QToolButton(m_toolbar);
+    auto file = new QToolButton(m_menuStrip);
     file->setText(i18n("File"));
     file->setAccessibleName(i18n("File and workspace"));
     file->setToolTip(i18n("File and workspace"));
@@ -284,7 +295,29 @@ void SkritaWorkspace::initialize()
     m_reset->setIcon(koIcon("view-refresh"));
     menu->addAction(m_reset);
     file->setMenu(menu);
-    m_toolbar->addWidget(file);
+    auto windowButton = new QToolButton(m_menuStrip);
+    windowButton->setObjectName(QStringLiteral("skrita_window_button"));
+    windowButton->setText(i18n("Window"));
+    windowButton->setToolButtonStyle(Qt::ToolButtonTextOnly);
+    windowButton->setPopupMode(QToolButton::InstantPopup);
+    auto windows = new QMenu(windowButton);
+    windows->setObjectName(QStringLiteral("skrita_window_menu"));
+    windowButton->setMenu(windows);
+    for (auto button : {file, windowButton}) {
+        button->setMinimumSize(44, 44);
+        button->setFocusPolicy(Qt::TabFocus);
+        m_menuStrip->addWidget(button);
+    }
+    m_toolbarToggle = windows->addAction(i18n("Toolbar"));
+    m_toolbarToggle->setObjectName(QStringLiteral("skrita_show_toolbar"));
+    m_toolbarToggle->setCheckable(true);
+    QScopedPointer<QSettings> preferences(settings(nullptr));
+    m_toolbarToggle->setChecked(preferences->value("overlays/toolbar/visible", true).toBool());
+    connect(m_toolbarToggle, &QAction::triggered, this, [this](bool visible) {
+        QScopedPointer<QSettings> cfg(settings(nullptr));
+        cfg->setValue("overlays/toolbar/visible", visible);
+        m_toolbar->setVisible(visible);
+    });
     for (const char *id : {"edit_undo", "edit_redo", "KritaShape/KisToolBrush", "KritaFill/KisToolFill", "erase_action"}) addNativeAction(id);
     m_toolbar->addSeparator();
     addSkritaCanvasTools(m_toolbar, viewManager());
@@ -416,7 +449,6 @@ void SkritaWorkspace::initialize()
                         const auto widget = m_overlays.value(id).widget;
                         if (!m_active || !activeDocument() || !widget) return;
                         const bool show = widget->isHidden();
-                        if (!show) Q_EMIT cancelInteractions();
                         widget->setVisible(show);
                         saveOverlay(id);
                         clampOverlays();
@@ -427,8 +459,100 @@ void SkritaWorkspace::initialize()
         }
     }
     registerSkritaLagoon(this, viewManager(), hooks);
+
+    setupWindowMenu(windows, colour);
     fitToolbar();
     updateDocument();
+}
+
+void SkritaWorkspace::setupWindowMenu(QMenu *windows, SkritaColourPuck *colour)
+{
+    auto bindPanel = [this, windows](QWidget *panel, QAction *action) {
+        if (!panel || !action) return;
+        if (!windows->actions().contains(action)) windows->addAction(action);
+        action->setCheckable(true);
+        m_panelActions.insert(panel, action);
+        connect(action, &QAction::triggered, this, &SkritaWorkspace::syncOverlayToggles);
+        connect(panel, &QObject::destroyed, this, [this, panel] { m_panelActions.remove(panel); });
+    };
+    const QString lagoonId = QStringLiteral("lagoon");
+    auto lagoonAction = new QAction(i18n("Lagoon"), windows);
+    lagoonAction->setObjectName(QStringLiteral("skrita_show_lagoon"));
+    connect(lagoonAction, &QAction::triggered, this, [this, lagoonId](bool show) {
+        auto widget = m_overlays.value(lagoonId).widget;
+        if (!widget || !m_showingDocument) return;
+        widget->setVisible(show);
+        saveOverlay(lagoonId);
+        raiseOverlays();
+    });
+    bindPanel(m_overlays.value(lagoonId).widget, lagoonAction);
+    windows->addSeparator();
+    for (const auto &id : {QStringLiteral("favourites"), QStringLiteral("layers")}) {
+        const auto overlay = m_overlays.value(id);
+        bindPanel(overlay.widget, overlay.toggle);
+    }
+    for (const auto &id : {QStringLiteral("brush_puck"), QStringLiteral("colour_puck")}) {
+        bindPanel(m_overlays.value(id).widget, m_toolbar->findChild<QAction *>(QStringLiteral("skrita_show_") + id));
+    }
+    windows->addSeparator();
+    auto library = windows->addAction(i18n("Brush Library"));
+    library->setObjectName(QStringLiteral("skrita_show_brush_library"));
+    auto libraryButton = overlayParent()->findChild<QToolButton *>(QStringLiteral("skrita_brush_library_button"));
+    if (libraryButton) connect(library, &QAction::triggered, libraryButton, &QToolButton::click);
+    bindPanel(overlayParent()->findChild<QWidget *>(QStringLiteral("skrita_overlay_brush_library")), library);
+    auto properties = windows->addAction(i18n("Brush Properties"));
+    properties->setObjectName(QStringLiteral("skrita_show_brush_properties"));
+    auto editor = overlayParent()->findChild<QWidget *>(QStringLiteral("skrita_overlay_brush_properties"));
+    if (editor) {
+        auto open = editor->findChild<QAction *>(QStringLiteral("skrita_open_brush_properties"));
+        auto close = editor->findChild<QToolButton *>(QStringLiteral("skrita_brush_properties_close"));
+        connect(properties, &QAction::triggered, editor, [open, close](bool show) {
+            if (show && open) open->trigger();
+            if (!show && close) close->click();
+        });
+    }
+    bindPanel(editor, properties);
+    auto palette = windows->addAction(i18n("Colour Editor"));
+    palette->setObjectName(QStringLiteral("skrita_show_colour_editor"));
+    if (colour) connect(palette, &QAction::triggered, colour, [colour](bool show) {
+        if (show) colour->openSelector();
+        else colour->cancel();
+    });
+    bindPanel(overlayParent()->findChild<QWidget *>(QStringLiteral("skrita_colour_selector")), palette);
+    windows->addSeparator();
+    m_editorActions = {library, properties, palette};
+    auto toggleUi = windows->addAction(i18n("Toggle UI"));
+    toggleUi->setObjectName(QStringLiteral("skrita_toggle_ui"));
+    connect(toggleUi, &QAction::triggered, this, [this, windows] {
+        syncOverlayToggles();
+        QStringList visible;
+        for (auto action : windows->actions()) {
+            if (action->isCheckable() && action->isChecked()) visible << action->objectName();
+        }
+        QScopedPointer<QSettings> cfg(settings(nullptr));
+        const auto key = QStringLiteral("overlays/lastVisible");
+        if (!visible.isEmpty()) cfg->setValue(key, visible);
+        const auto restore = cfg->value(key, QStringList{m_toolbarToggle->objectName()}).toStringList();
+        for (auto action : windows->actions()) {
+            if (!action->isCheckable() || !action->isEnabled()) continue;
+            const bool show = visible.isEmpty() && restore.contains(action->objectName());
+            if (action->isChecked() != show) action->trigger();
+        }
+    });
+    windows->addAction(m_reset);
+    connect(windows, &QMenu::aboutToShow, this, &SkritaWorkspace::syncOverlayToggles);
+    syncOverlayToggles();
+}
+
+void SkritaWorkspace::restoreEditors()
+{
+    if (!m_active || !m_showingDocument || !activeDocument()) return;
+    QScopedPointer<QSettings> cfg(settings(nullptr));
+    for (const auto &action : m_editorActions) {
+        if (!action || action->isChecked() || !action->isEnabled()) continue;
+        if (cfg->value("overlays/editors/" + action->objectName(), false).toBool())
+            action->trigger();
+    }
 }
 
 QAction *SkritaWorkspace::nativeAction(const char *id) const
@@ -522,6 +646,8 @@ KisDocument *SkritaWorkspace::activeDocument() const
 
 void SkritaWorkspace::updateDocument()
 {
+    // Cancelling a preview on the old document is not an explicit dismissal.
+    QScopedValueRollback<bool> changing(m_changingDocument, true);
     Q_EMIT cancelInteractions();
     for (const auto &connection : m_titleConnections) disconnect(connection);
     m_titleConnections.clear();
@@ -560,6 +686,7 @@ void SkritaWorkspace::updateDocument()
         shortcut->setEnabled(available);
     }
     Q_EMIT documentContextChanged();
+    QTimer::singleShot(0, this, &SkritaWorkspace::restoreEditors);
 }
 
 void SkritaWorkspace::updateDocumentTitle()
@@ -672,7 +799,10 @@ void SkritaWorkspace::updateEmptyShell()
     syncOverlayToggles();
     // Resolve responsive defaults at document entry, not at the undersized
     // welcome/startup geometry. Explicit saved preferences still win.
-    if (enteringDocument) showOverlays();
+    if (enteringDocument) {
+        showOverlays();
+        QTimer::singleShot(0, this, &SkritaWorkspace::restoreEditors);
+    }
     if (m_active && empty) m_emptyShell->raise();
 }
 
@@ -696,10 +826,11 @@ void SkritaWorkspace::refreshWorkspace()
     // their pending save publish the simplified state as normal window chrome.
     m_window->resetAutoSaveSettings();
     for (auto dock : m_window->findChildren<QDockWidget *>()) dock->hide();
-    for (auto bar : m_window->findChildren<QToolBar *>()) if (bar != m_toolbar) bar->hide();
+    for (auto bar : m_window->findChildren<QToolBar *>()) if (bar != m_toolbar && bar != m_menuStrip) bar->hide();
     m_window->menuBar()->hide();
     m_window->statusBar()->hide();
-    m_toolbar->show();
+    m_menuStrip->show();
+    m_toolbar->setVisible(m_toolbarToggle->isChecked());
     // Resolve native dock removal before component defaults/clamping use the
     // central rectangle, including windows created from another window.
     m_window->layout()->activate();
@@ -751,7 +882,6 @@ bool SkritaWorkspace::registerOverlay(const QString &id, QWidget *widget, const 
             if (id == QStringLiteral("brush_puck")) {
                 const auto other = m_overlays.value(QStringLiteral("colour_puck")).widget;
                 const bool show = overlay.widget->isHidden() || (other && other->isHidden());
-                if (!show) Q_EMIT cancelInteractions();
                 if (other) {
                     other->setVisible(show);
                     saveOverlay(QStringLiteral("colour_puck"));
@@ -772,6 +902,11 @@ bool SkritaWorkspace::registerOverlay(const QString &id, QWidget *widget, const 
 
 void SkritaWorkspace::syncOverlayToggles()
 {
+    for (auto it = m_panelActions.cbegin(); it != m_panelActions.cend(); ++it) {
+        if (!it.value()) continue;
+        it.value()->setEnabled(m_showingDocument);
+        it.value()->setChecked(m_showingDocument && !it.key()->isHidden());
+    }
     const auto colour = m_overlays.value(QStringLiteral("colour_puck")).widget;
     for (auto it = m_overlays.cbegin(); it != m_overlays.cend(); ++it) {
         if (!it->toggle) continue;
@@ -868,6 +1003,11 @@ void SkritaWorkspace::resetLayout()
     Q_EMIT cancelInteractions();
     QScopedPointer<QSettings> cfg(settings(nullptr));
     cfg->remove("overlays");
+    for (const auto &action : m_editorActions) {
+        if (action && action->isChecked()) action->trigger();
+    }
+    m_toolbarToggle->setChecked(true);
+    m_toolbar->show();
     showOverlays();
     Q_EMIT layoutReset();
 }
@@ -902,6 +1042,18 @@ void SkritaWorkspace::fitToolbar()
 
 bool SkritaWorkspace::eventFilter(QObject *watched, QEvent *event)
 {
+    if (m_active && (event->type() == QEvent::Show || event->type() == QEvent::Hide)) {
+        auto action = m_panelActions.value(qobject_cast<QWidget *>(watched));
+        if (action) {
+            const bool shown = event->type() == QEvent::Show;
+            action->setChecked(m_showingDocument && shown);
+            if (m_editorActions.contains(action) && m_showingDocument && !m_changingDocument &&
+                !m_changingWorkspace && m_window && m_window->isVisible() && activeDocument()) {
+                QScopedPointer<QSettings> cfg(settings(nullptr));
+                cfg->setValue("overlays/editors/" + action->objectName(), shown);
+            }
+        }
+    }
     // Native TabBarFilter calls KisView::getTitle(), bypassing windowTitle.
     // Handle its tooltip before that object filter can restore “Not Saved”.
     if (m_initialized && event->type() == QEvent::ToolTip) {
@@ -936,7 +1088,7 @@ bool SkritaWorkspace::eventFilter(QObject *watched, QEvent *event)
              (event->type() == QEvent::ZOrderChange && widget->parentWidget() == overlayParent() &&
               !widget->objectName().startsWith(QStringLiteral("skrita_overlay_"))))) {
             // Hide native chrome in its Show delivery, before it can paint.
-            if (event->type() == QEvent::Show && widget != m_toolbar) {
+            if (event->type() == QEvent::Show && widget != m_toolbar && widget != m_menuStrip) {
                 QScopedValueRollback<bool> changing(m_changingWorkspace, true);
                 widget->hide();
             }
@@ -945,9 +1097,11 @@ bool SkritaWorkspace::eventFilter(QObject *watched, QEvent *event)
             queueWorkspaceRefresh();
         }
     }
-    if (m_active && watched == m_toolbar && event->type() == QEvent::Hide) queueWorkspaceRefresh();
+    if (m_active && (watched == m_toolbar || watched == m_menuStrip) && event->type() == QEvent::Hide) queueWorkspaceRefresh();
     if (m_active && watched == overlayParent() && event->type() == QEvent::Resize) {
+        QScopedValueRollback<bool> changing(m_changingDocument, true);
         Q_EMIT cancelInteractions();
+        QTimer::singleShot(0, this, &SkritaWorkspace::restoreEditors);
         if (m_emptyShell) m_emptyShell->setGeometry(overlayParent()->rect());
         // A native restore can briefly shrink the central widget before its
         // dockers are suppressed. Clamp only after that handler completes.
@@ -962,6 +1116,7 @@ bool SkritaWorkspace::eventFilter(QObject *watched, QEvent *event)
         if (widget && (widget == m_window ||
             (m_window && m_window->isAncestorOf(widget) &&
              (qobject_cast<QMdiSubWindow *>(widget) || qobject_cast<KisView *>(widget))))) {
+            QScopedValueRollback<bool> changing(m_changingDocument, true);
             Q_EMIT cancelInteractions();
             for (const auto &id : m_overlayOrder) saveOverlay(id);
             // Close may be cancelled or enter a nested native save dialog.

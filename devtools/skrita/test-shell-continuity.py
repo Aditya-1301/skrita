@@ -103,7 +103,7 @@ else:
 
         def shell(self, w, label, empty=False):
             check(w.menuBar().isHidden() and w.statusBar().isHidden(), label + ': native menu/status hidden')
-            check([b.objectName() for b in w.findChildren(QToolBar) if not b.isHidden()] == ['skrita_compact_toolbar'], label + ': only compact toolbar')
+            check([b.objectName() for b in w.findChildren(QToolBar) if not b.isHidden()] == ['skrita_menu_bar', 'skrita_compact_toolbar'], label + ': only Skrita menu and toolbar')
             check(all(d.isHidden() for d in w.findChildren(QDockWidget)), label + ': all native dockers hidden')
             check(not any(a.objectName() in ('skrita_toggle_workspace', 'skrita_restore_normal_workspace') for a in (w.actions() + w.findChildren(QAction))), label + ': no stock workspace actions')
             surface = w.findChild(QWidget, 'skrita_empty_shell')
@@ -235,6 +235,55 @@ else:
                 for name in ('favourites', 'layers'):
                     if not settings().contains('overlays/' + name + '/visible'):
                         check(w.findChild(QWidget, 'skrita_overlay_' + name).isVisible(), 'first large drawing shows default ' + name)
+                # Use the same menu actions as the artist, including when the
+                # toolbar, brush strip and both pucks have already been hidden.
+                button = w.findChild(QToolButton, 'skrita_window_button')
+                menu = button.menu()
+                items = {a.objectName(): a for a in menu.actions() if a.isCheckable()}
+                panels = {
+                    'skrita_show_toolbar': 'skrita_compact_toolbar',
+                    'skrita_show_lagoon': 'skrita_overlay_lagoon',
+                    'skrita_toggle_favourites': 'skrita_overlay_favourites',
+                    'skrita_toggle_layers': 'skrita_overlay_layers',
+                    'skrita_show_brush_puck': 'skrita_overlay_brush_puck',
+                    'skrita_show_colour_puck': 'skrita_overlay_colour_puck',
+                    'skrita_show_brush_library': 'skrita_overlay_brush_library',
+                    'skrita_show_brush_properties': 'skrita_overlay_brush_properties',
+                    'skrita_show_colour_editor': 'skrita_colour_selector',
+                }
+                check(items.keys() == panels.keys(), 'Window menu covers all workspace surfaces')
+                widgets = {key: w.findChild(QWidget, name) for key, name in panels.items()}
+                menu.popup(button.mapToGlobal(button.rect().bottomLeft()))
+                yield
+                pump()
+                check(menu.isVisible(), 'Window menu opens')
+                w.grab().save(str(output / 'window-bar.png'))
+                menu.grab().save(str(output / 'window-menu.png'))
+                menu.hide()
+                preset = win.activeView().currentBrushPreset().name()
+                initial = {k for k, widget in widgets.items() if widget.isVisible()}
+                toggle = action(w, 'skrita_toggle_ui')
+                toggle.trigger()
+                yield
+                pump()
+                check(button.isVisible() and not any(v.isVisible() for v in widgets.values()),
+                      'Toggle UI leaves a reachable Window menu')
+                toggle.trigger()
+                yield
+                pump()
+                check(initial == {k for k, v in widgets.items() if v.isVisible()}, 'Toggle UI restores prior set')
+                toggle.trigger()
+                for key, item in items.items():
+                    for show in (True, False):
+                        item.trigger()
+                        yield
+                        pump()
+                        check(button.isVisible() and widgets[key].isVisible() == show and item.isChecked() == show,
+                              key + ' independent visibility ' + str(show))
+                        check(not any(v.isVisible() for k, v in widgets.items() if k != key),
+                              key + ' leaves other panels hidden')
+                check(win.activeView().currentBrushPreset().name() == preset and digest(doc) == pixels
+                      and doc.modified(), 'visibility preserves preset, pixels and modified state')
                 key = w.property('skrita_snapshot_key')
                 normal = bytes(settings().value(key + '/state'))
                 action(w, 'skrita_reset_layout').trigger()

@@ -13,6 +13,8 @@
 
 class QAction;
 class QLabel;
+class QMenu;
+class SkritaColourPuck;
 class QToolBar;
 class KisAction;
 class KisMainWindow;
@@ -60,6 +62,8 @@ private:
     void checkShortcut();
     void clampOverlays();
     void fitToolbar();
+    void setupWindowMenu(QMenu *menu, SkritaColourPuck *colour);
+    void restoreEditors();
     void showOverlays();
     void syncOverlayToggles();
     void exitCanvasOnly();
@@ -77,6 +81,11 @@ private:
         QPointer<QAction> toggle;
     };
     QPointer<KisMainWindow> m_window;
+    QPointer<QToolBar> m_menuStrip;
+    QPointer<QAction> m_toolbarToggle;
+    QHash<QWidget *, QPointer<QAction>> m_panelActions;
+    QList<QPointer<QAction>> m_editorActions;
+    bool m_changingDocument = false;
     QPointer<QToolBar> m_toolbar;
     QPointer<QLabel> m_title;
     QPointer<QWidget> m_emptyShell;

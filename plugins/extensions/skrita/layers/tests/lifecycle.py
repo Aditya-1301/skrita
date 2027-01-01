@@ -72,7 +72,7 @@ class Probe(Extension):
         children = doc.rootNode().childNodes()
         self.check(len(children) == 1 and children[0].type() == 'paintlayer', stage + ': original native paint layer')
         self.check(not any(d.isVisible() for d in self.window.findChildren(QDockWidget)), stage + ': native dockers stay hidden')
-        self.check([t.objectName() for t in self.window.findChildren(QToolBar) if t.isVisible()] == ['skrita_compact_toolbar'],
+        self.check([t.objectName() for t in self.window.findChildren(QToolBar) if t.isVisible()] == ['skrita_menu_bar', 'skrita_compact_toolbar'],
                    stage + ': compact toolbar owns shell')
         self.window.grab().save(str(self.output / (stage + '.png')))
 

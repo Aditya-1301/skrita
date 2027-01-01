@@ -394,6 +394,8 @@ bool SkritaColourPuck::eventFilter(QObject *object,QEvent *event){
     if(event->type()==QEvent::KeyPress && (d->editing||d->moving)) {auto *key=static_cast<QKeyEvent*>(event);if(key->key()==Qt::Key_Escape){cancel();return true;}if(d->editing && !d->sampling && (key->key()==Qt::Key_Return||key->key()==Qt::Key_Enter) && object!=d->entry){d->apply->click();return true;}}
     if(d->editing && !d->sampling && (event->type()==QEvent::MouseButtonPress||event->type()==QEvent::TabletPress)){
         auto *widget=qobject_cast<QWidget*>(object);
+        // Inspecting Window visibility must not commit a colour preview.
+        if (widget && widget->objectName() == QStringLiteral("skrita_window_button")) return false;
         if(widget && widget!=d->panel && !d->panel->isAncestorOf(widget) && widget!=d->puck && !d->puck->isAncestorOf(widget)){
             if(!commit()){
                 d->consumeRelease=true;d->tailTablet=event->type()==QEvent::TabletPress;
