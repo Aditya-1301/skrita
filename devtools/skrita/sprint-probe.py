@@ -37,6 +37,53 @@ def snapshot(doc):
                 layers=[describe(n) for n in doc.rootNode().childNodes()])
 
 
+def check_new_drawing(doc):
+    # Paper belongs to the projection. Painting or erasing must only affect ink.
+    layers = doc.rootNode().childNodes()
+    assert len(layers) == 1 and layers[0].type() == 'paintlayer'
+    ink = layers[0]
+    assert ink.name() == 'Layer 1' and ink.uniqueId() == doc.activeNode().uniqueId()
+    assert not ink.locked()
+    assert not any(bytes(ink.pixelData(0, 0, doc.width(), doc.height()))[3::4])
+    assert doc.backgroundColor().getRgb() == (255, 255, 255, 255)
+    assert bytes(doc.pixelData(0, 0, 1, 1)) == bytes([255, 255, 255, 255])
+    print('PASS one transparent paint layer on white canvas paper', flush=True)
+
+
+def check_pressure(w, restored):
+    from PyQt5.QtGui import QTabletEvent
+    from PyQt5.QtWidgets import QComboBox, QProgressBar
+
+    action = w.findChild(QAction, 'skrita_pen_pressure')
+    assert action and action.isEnabled()
+    results = []
+
+    def exercise():
+        dialog = QApplication.activeModalWidget()
+        try:
+            choice = dialog.findChild(QComboBox)
+            pad = dialog.findChild(QWidget, 'skrita_pressure_pad')
+            bars = dialog.findChildren(QProgressBar)
+            results.append(choice.currentIndex())
+            point = pad.rect().center()
+            for kind, pressure, buttons in [(QEvent.TabletPress, .25, Qt.LeftButton),
+                                            (QEvent.TabletRelease, 0, Qt.NoButton)]:
+                QApplication.sendEvent(pad, QTabletEvent(
+                    kind, QPointF(point), QPointF(pad.mapToGlobal(point)), QTabletEvent.Stylus,
+                    QTabletEvent.Pen, pressure, 0, 0, 0, 0, 0, Qt.NoModifier, 42, Qt.LeftButton, buttons))
+            for index in range(3):
+                choice.setCurrentIndex(index)
+                results.append([bar.value() for bar in bars])
+            choice.setCurrentIndex(1 if not restored else 2)
+        finally:
+            dialog.reject() if restored else dialog.accept()
+
+    QTimer.singleShot(200, exercise)
+    action.trigger()
+    assert results == [int(restored), [25, 25], [25, 43], [25, 60]], results
+    print('Pressure response', results, flush=True)
+
+
 def file_command(w, name, path=None):
     menu = next(b.menu() for b in w.findChildren(QToolButton)
                 if b.accessibleName() == 'File and workspace')
@@ -245,6 +292,10 @@ class Probe(Extension):
                     break
             assert doc and (doc.width(), doc.height()) == (512, 384)
             drawing_view = win.activeView()
+            if phase == 'write':
+                check_new_drawing(doc)
+            check_pressure(w, phase == 'read')
+            yield 400
             if phase == 'write':
                 group = doc.createNode('Guides', 'grouplayer')
                 doc.rootNode().addChildNode(group, None)

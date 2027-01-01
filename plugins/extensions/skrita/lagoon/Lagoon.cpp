@@ -259,6 +259,7 @@ private:
         auto *receiver = qobject_cast<QWidget *>(watched);
         const bool sameWindow = receiver && receiver->window() == window();
         if (!sameWindow) return QWidget::eventFilter(watched, e);
+        if (!down && e->type() == QEvent::TabletPress) lastTablet.invalidate();
         if (tombstone && (e->type() == QEvent::TabletPress ||
             (e->type() == QEvent::MouseButtonPress && static_cast<QMouseEvent *>(e)->source() == Qt::MouseEventNotSynthesized))) tombstone = false;
         if (!down && e->type() == QEvent::MouseMove) {

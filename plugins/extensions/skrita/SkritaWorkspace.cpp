@@ -3,6 +3,7 @@
 #include "CanvasTools.h"
 #include "DocumentTools.h"
 #include "NewDrawing.h"
+#include "PenPressure.h"
 #include "brushes/SkritaBrushPalette.h"
 #include "brushpuck/BrushPuck.h"
 #include "brushproperties/BrushProperties.h"
@@ -276,6 +277,9 @@ void SkritaWorkspace::initialize()
     }
     menu->addSeparator();
     addSkritaDocumentTools(menu, viewManager());
+    auto pressure = menu->addAction(i18n("Pen pressure…"));
+    pressure->setObjectName(QStringLiteral("skrita_pen_pressure"));
+    connect(pressure, &QAction::triggered, this, [this] { Skrita::configurePenPressure(m_window); });
     menu->addSeparator();
     m_reset->setIcon(koIcon("view-refresh"));
     menu->addAction(m_reset);

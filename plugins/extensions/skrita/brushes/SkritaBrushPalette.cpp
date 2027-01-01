@@ -120,6 +120,10 @@ protected:
     void mouseReleaseEvent(QMouseEvent *e) override { e->accept(); }
     void mouseMoveEvent(QMouseEvent *e) override { e->accept(); }
     bool eventFilter(QObject *watched, QEvent *e) override {
+        // Let Qt finish window-level tablet dispatch and clear its implicit
+        // target before routing the release between widgets.
+        if (!watched->isWidgetType() && (e->type() == QEvent::TabletPress ||
+            e->type() == QEvent::TabletMove || e->type() == QEvent::TabletRelease)) return false;
         if (e->type() == QEvent::ApplicationDeactivate ||
             (watched == window() && (e->type() == QEvent::WindowDeactivate || e->type() == QEvent::ScreenChangeInternal)) ||
             (watched == this && e->type() == QEvent::UngrabMouse) ||
@@ -127,6 +131,9 @@ protected:
         if (owned && !cancelled && e->type() == QEvent::KeyPress && static_cast<QKeyEvent *>(e)->key() == Qt::Key_Escape) {
             cancel(); e->accept(); return true;
         }
+        // A new stylus contact can synthesize a legitimate click on a
+        // standard Qt button before the previous tap's tail timer expires.
+        if (!owned && e->type() == QEvent::TabletPress) penTail = false;
         if (penTail && (e->type() == QEvent::MouseButtonPress || e->type() == QEvent::MouseButtonRelease || e->type() == QEvent::MouseMove)) {
             auto *m = static_cast<QMouseEvent *>(e);
             if (m->source() != Qt::MouseEventNotSynthesized) { e->accept(); return true; }
@@ -164,8 +171,10 @@ private:
         owned = true; cancelled = false; moved = false; pen = tablet; device = id; origin = global;
         penTail = tablet;
         setDown(true);
-        grabMouse();
-        if (QWidget::mouseGrabber() != this) cancel();
+        if (!tablet) {
+            grabMouse();
+            if (QWidget::mouseGrabber() != this) cancel();
+        }
     }
     void finish(bool accepted) {
         if (!owned) return;

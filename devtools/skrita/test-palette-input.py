@@ -27,6 +27,7 @@ harness = r'''
 #include <QApplication>
 #include <QAction>
 #include <QToolButton>
+#include <QWindow>
 #include <QMouseEvent>
 #include <QTabletEvent>
 #include <QKeyEvent>
@@ -61,6 +62,16 @@ int main(int argc, char **argv) {
  QTabletEvent tr(QEvent::TabletRelease,QPointF(20,20),QPointF(p),QTabletEvent::Stylus,QTabletEvent::Pen,0,0,0,0,0,0,Qt::NoModifier,42,Qt::LeftButton,Qt::NoButton);
  QApplication::sendEvent(&other,&tr);mouse(&b,QEvent::MouseButtonPress,Qt::MouseEventSynthesizedByQt);mouse(&b,QEvent::MouseButtonRelease,Qt::MouseEventSynthesizedByQt);check(clicks==before+1,"tablet sibling release and synthetic mouse produce one action");
 
+ // Window delivery precedes QWidget dispatch. The application filter must
+ // leave the first pass to Qt so it can clear its own tablet target.
+ QObject preDispatch;
+ before=clicks;
+ QApplication::sendEvent(&b,&tp);
+ QApplication::sendEvent(&preDispatch,&tr);
+ check(b.isDown() && clicks==before,"palette waits for widget-level tablet release");
+ QApplication::sendEvent(&other,&tr);
+ check(!b.isDown() && clicks==before+1,"palette finishes exactly once after Qt dispatch");
+
  for(bool puckFirst : {false,true}) {
   RoutingPuck puck(&host);puck.move(200,0);puck.resize(80,80);puck.show();
   qApp->removeEventFilter(&b);
@@ -84,8 +95,49 @@ int main(int argc, char **argv) {
   QApplication::sendEvent(&b,&tp);QApplication::sendEvent(&b,&escape);QApplication::sendEvent(&puck,&tr);
   before=clicks;press();release();check(clicks==before+1,"next click works after cancelled tablet puck tail");
   check(puck.begins==0 && puck.finishes==0,"foreign sequences never begin puck adjustment");
+  QApplication::sendEvent(&puck,&tp);
+  QApplication::sendEvent(&preDispatch,&tr);
+  check(puck.pressed && !puck.finishes,"puck waits for widget-level tablet release");
+  QApplication::sendEvent(&other,&tr);
+  check(!puck.pressed && puck.finishes==1,"puck completes once after Qt dispatch");
   qApp->removeEventFilter(&puck);b.movePreview={};b.moveFinished=[&](bool committed){if(!committed)++rollbacks;};
  }
+ // Route through QWidgetWindow, not just directly to the expected recipient.
+ struct Canvas : QWidget {
+  using QWidget::QWidget;
+  int presses=0, releases=0;
+  void tabletEvent(QTabletEvent *e) override {
+   presses+=e->type()==QEvent::TabletPress;
+   releases+=e->type()==QEvent::TabletRelease;
+   e->accept();
+  }
+ } canvas(&host);
+ canvas.setGeometry(310,0,90,90);canvas.show();
+ auto tap=[&](QWidget *w) {
+  QPoint local=w->mapTo(&host,QPoint(22,22));
+  for (bool down : {true,false}) {
+   QTabletEvent ev(down?QEvent::TabletPress:QEvent::TabletRelease,local,host.mapToGlobal(local),
+      QTabletEvent::Stylus,QTabletEvent::Pen,down?.1:0,0,0,0,0,0,Qt::NoModifier,73,
+      Qt::LeftButton,down?Qt::LeftButton:Qt::NoButton);
+   QApplication::sendEvent(host.windowHandle(),&ev);
+  }
+ };
+ before=clicks;
+ for (int i=0;i<5;++i) {tap(&b);tap(&canvas);}
+ check(clicks==before+5,"five pen taps on palette trigger five actions");
+ check(canvas.presses==5 && canvas.releases==5,"canvas receives five complete taps after palette");
+ QToolButton standard(&host);
+ standard.setGeometry(110,0,70,70);standard.show();
+ int nativeClicks=0;
+ QObject::connect(&standard,&QToolButton::clicked,[&]{++nativeClicks;});
+ tap(&b);
+ mouse(&standard,QEvent::MouseButtonPress,Qt::MouseEventSynthesizedByQt);
+ mouse(&standard,QEvent::MouseButtonRelease,Qt::MouseEventSynthesizedByQt);
+ check(nativeClicks==0,"pen tail cannot click another control");
+ tap(&standard);
+ mouse(&standard,QEvent::MouseButtonPress,Qt::MouseEventSynthesizedByQt);
+ mouse(&standard,QEvent::MouseButtonRelease,Qt::MouseEventSynthesizedByQt);
+ check(nativeClicks==1,"fresh pen tap can activate a standard button immediately");
  return failures?1:0;
 }
 '''

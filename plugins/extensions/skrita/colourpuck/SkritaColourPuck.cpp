@@ -363,6 +363,8 @@ bool SkritaColourPuck::eventFilter(QObject *object,QEvent *event){
     if (event->type()==QEvent::ApplicationDeactivate){if(d->editing || d->moving || d->adjusting)cancel();return false;}
     if (!sameWindow || !d->wheel)return QObject::eventFilter(object,event);
     if(event->type()==QEvent::WindowDeactivate){cancel();return false;}
+    if (event->type() == QEvent::TabletPress && !d->moving && !d->wheel->down)
+        d->lastTablet.invalidate();
     if ((object==d->swatch || object==d->wheel || object==d->grip || (d->wheel->down && d->wheel->tablet) || (d->moving && d->moveTablet)) &&
         (event->type()==QEvent::TabletPress || event->type()==QEvent::TabletMove || event->type()==QEvent::TabletRelease))d->lastTablet.restart();
     if ((event->type()==QEvent::MouseButtonPress || event->type()==QEvent::MouseMove || event->type()==QEvent::MouseButtonRelease) &&

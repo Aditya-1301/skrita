@@ -10,6 +10,8 @@
 #include <QEvent>
 #include <QMouseEvent>
 #include <QTabletEvent>
+#include <QGuiApplication>
+#include <QScopedValueRollback>
 
 #include "kis_assert.h"
 #include "kis_abstract_input_action.h"
@@ -361,7 +363,16 @@ bool KisShortcutMatcher::buttonPressed(Qt::MouseButton button, QEvent *event)
     if (m_d->buttons.contains(button)) { DEBUG_ACTION("Peculiar, button was already pressed."); }
 
     if (!hasRunningShortcut() && !notifier.isInRecursion()) {
-        prepareReadyShortcuts();
+        // On Wayland the pen can enter the canvas independently of the mouse.
+        // A tablet press routed here by the canvas is enough to prepare this
+        // stroke. Keep the mouse hover and explicit suppression state intact.
+        if (!m_d->cursorEntered && event && event->type() == QEvent::TabletPress &&
+            QGuiApplication::platformName().startsWith(QStringLiteral("wayland"))) {
+            QScopedValueRollback<bool> penInside(m_d->cursorEntered, true);
+            prepareReadyShortcuts();
+        } else {
+            prepareReadyShortcuts();
+        }
         retval = tryRunReadyShortcut(button, event);
     }
 

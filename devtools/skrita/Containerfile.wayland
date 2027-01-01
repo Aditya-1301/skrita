@@ -1,0 +1,3 @@
+FROM localhost/skrita-sprint1-ready
+# Use the same Ubuntu Qt release as the native backend.
+RUN apt-get install -y --no-install-recommends qtwayland5

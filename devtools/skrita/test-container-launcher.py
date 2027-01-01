@@ -3,6 +3,7 @@
 import json
 import os
 from pathlib import Path
+import socket
 import subprocess
 import tempfile
 
@@ -15,7 +16,9 @@ with tempfile.TemporaryDirectory() as tmp:
     podman.write_text('''#!/usr/bin/python3
 import json, os, sys
 with open(os.environ['CALLS'], 'a') as f: f.write(json.dumps(sys.argv[1:]) + '\\n')
-if sys.argv[1:3] == ['image', 'exists']: sys.exit(int(os.environ.get('NO_IMAGE', '0')))
+if sys.argv[1:3] == ['image', 'exists']:
+    if sys.argv[3] == 'localhost/skrita-sprint1-wayland' and os.environ.get('NO_WAYLAND'): sys.exit(1)
+    sys.exit(int(os.environ.get('NO_IMAGE', '0')))
 ''')
     podman.chmod(0o755)
     auth = root / 'auth file'
@@ -26,7 +29,7 @@ if sys.argv[1:3] == ['image', 'exists']: sys.exit(int(os.environ.get('NO_IMAGE',
     drawing.write_text('art')
     calls = root / 'calls'
     env = dict(os.environ, PATH=str(bindir) + ':' + os.environ['PATH'], HOME=str(root),
-               DISPLAY=':99', XAUTHORITY=str(auth), SKRITA_PROFILE=str(profile),
+               WAYLAND_DISPLAY='', SKRITA_DISPLAY_BACKEND='auto', DISPLAY=':99', XAUTHORITY=str(auth), SKRITA_PROFILE=str(profile),
                SKRITA_ARTWORK=str(artwork), CALLS=str(calls))
     def run(*args, **changes):
         calls.unlink(missing_ok=True)
@@ -78,6 +81,21 @@ if sys.argv[1:3] == ['image', 'exists']: sys.exit(int(os.environ.get('NO_IMAGE',
     assert run('--resource-location=/tmp').returncode != 0
     assert run(DISPLAY='').returncode != 0
     assert run(XAUTHORITY=str(root / 'missing')).returncode != 0
+    with socket.socket(socket.AF_UNIX) as server:
+        display = root / 'wayland-test'
+        server.bind(str(display))
+        assert run(WAYLAND_DISPLAY=display.name, XDG_RUNTIME_DIR=str(root), DISPLAY='', XAUTHORITY='').returncode == 0
+        args = json.loads(calls.read_text().splitlines()[-1])
+        assert 'localhost/skrita-sprint1-wayland' in args
+        assert 'QT_QPA_PLATFORM=wayland' in args and 'KRITA_QPA_PLATFORM_OVERRIDE=wayland' in args
+        assert f'{display}:/run/skrita-wayland:ro' in args and 'WAYLAND_DISPLAY=/run/skrita-wayland' in args
+        assert not any(a.startswith(('DISPLAY=', 'XAUTHORITY=', '/tmp/.X11-unix')) for a in args)
+        for overrides in (dict(NO_WAYLAND='1'), dict(SKRITA_DISPLAY_BACKEND='xcb')):
+            assert run(WAYLAND_DISPLAY=str(display), **overrides).returncode == 0
+            assert 'QT_QPA_PLATFORM=xcb' in json.loads(calls.read_text().splitlines()[-1])
+        assert run(SKRITA_DISPLAY_BACKEND='wayland', WAYLAND_DISPLAY=str(display), NO_WAYLAND='1').returncode != 0
+    assert run(SKRITA_DISPLAY_BACKEND='wayland', WAYLAND_DISPLAY=str(auth)).returncode != 0
+    assert run(SKRITA_DISPLAY_BACKEND='invalid').returncode != 0
     assert run(PATH=str(root)).returncode != 0
     assert drawing.read_text() == 'art'
 print('PASS: fake Podman arguments, persistent mounts, plugin and dependency errors')

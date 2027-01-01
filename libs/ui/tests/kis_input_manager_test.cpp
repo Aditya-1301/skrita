@@ -15,6 +15,7 @@
 #endif
 
 #include <QMouseEvent>
+#include <QGuiApplication>
 
 #include "input/kis_single_action_shortcut.h"
 #include "input/kis_stroke_shortcut.h"
@@ -1409,6 +1410,44 @@ private:
     int m_startEventIndex;
     int m_endEventIndex;
 };
+
+void KisInputManagerTest::testPenAfterMouseLeave()
+{
+    if (!QGuiApplication::platformName().startsWith(QStringLiteral("wayland"))) {
+        QSKIP("Independent Wayland tablet and pointer focus required");
+    }
+
+    TestingAction paint;
+    KisShortcutMatcher matcher;
+    matcher.addShortcut(createStrokeShortcut(&paint, 50, {}, Qt::LeftButton));
+#if QT_VERSION < QT_VERSION_CHECK(6, 0, 0)
+    int device = QTabletEvent::Stylus;
+#else
+    QPointingDevice tablet;
+    auto device = &tablet;
+#endif
+    TabletEventsGenerator tap(0, 1, matcher, device);
+    matcher.enterEvent();
+    matcher.leaveEvent();
+    for (int i = 0; i < 10; ++i) {
+        tap.sendTabletEvent(0);
+        tap.sendTabletEvent(1);
+    }
+    QCOMPARE(paint.m_beginCount, 10);
+    QCOMPARE(paint.m_endCount, 10);
+
+    // Tablet contact must not re-enable mouse input outside the canvas.
+    QMouseEvent mouse(QEvent::MouseButtonPress, QPointF(), QPointF(),
+                      Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+    QVERIFY(!matcher.buttonPressed(Qt::LeftButton, &mouse));
+    QMouseEvent up(QEvent::MouseButtonRelease, QPointF(), QPointF(),
+                   Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+    matcher.buttonReleased(Qt::LeftButton, &up);
+    matcher.suppressAllActions(true);
+    tap.sendTabletEvent(0);
+    tap.sendTabletEvent(1);
+    QCOMPARE(paint.m_beginCount, 10);
+}
 
 void KisInputManagerTest::testTouchOverriddenByTablet()
 {

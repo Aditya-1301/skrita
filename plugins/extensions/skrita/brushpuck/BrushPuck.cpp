@@ -70,8 +70,10 @@ private:
         startSize = resources()->size(); startOpacity = resources()->opacity() * 100;
         origin = global; startPosition = pos(); moving = grip; axis = SkritaBrush::Axis::None;
         tablet = pen; pointer = id; pressed = true;
-        grabMouse();
-        if (QWidget::mouseGrabber() != this) { cancel(); return false; }
+        if (!pen) {
+            grabMouse();
+            if (QWidget::mouseGrabber() != this) { cancel(); return false; }
+        }
         setFocus(Qt::OtherFocusReason); update(); return true;
     }
     void drag(QPointF global) {
@@ -117,6 +119,9 @@ private:
     }
     bool eventFilter(QObject *object, QEvent *event) override {
         const auto type = event->type();
+        // Qt clears its tablet target during window-to-widget dispatch.
+        if (!object->isWidgetType() && (type == QEvent::TabletPress ||
+            type == QEvent::TabletMove || type == QEvent::TabletRelease)) return false;
         if (cancelledTail && (type == QEvent::TabletPress ||
             (type == QEvent::MouseButtonPress && static_cast<QMouseEvent *>(event)->source() == Qt::MouseEventNotSynthesized))) cancelledTail = false;
         if ((pressed || editor) && (type == QEvent::ApplicationDeactivate || type == QEvent::WindowDeactivate || type == QEvent::TouchCancel)) cancel();

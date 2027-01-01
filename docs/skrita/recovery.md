@@ -209,8 +209,9 @@ python3 devtools/skrita-tests/recovery/run.py --pid-reuse \
   --native-library "$native_out/libkritaui.so.20.0.0"
 ```
 
-`rebuild-native.py` reads the single `/src/libs/ui/KisDocument.cpp` entry from
-`/build/compile_commands.json`, runs it in `/build`, selects exactly one
+`rebuild-native.py` reads the compile entries for `KisDocument.cpp` and
+`input/kis_shortcut_matcher.cpp` from `/build/compile_commands.json`. It builds
+both in `/build` to retain the recovery and Wayland pen fixes, selects exactly one
 `kritaui` link command from `ninja -t commands kritaui`, and runs that command
 directly. It does not regenerate CMake, invoke the full Ninja graph, rebuild
 other objects, or write the checkout. The image's writable build tree and
